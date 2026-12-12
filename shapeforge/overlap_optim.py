@@ -13,13 +13,23 @@ with periodic toroidal distance metrics when periodicity is enabled.
 
 from __future__ import annotations
 
+from typing import Any, Literal
+
 import numpy as np
 import numpy.typing as npt
 from gbox.shapes.shapes_2d import Shape2DPose
 from scipy.spatial import cKDTree
 
-from .cell import CellDomain, CellDomain2D, Inclusions, Inclusions2D
+from .cell import (
+    CellDomain,
+    CellDomain2D,
+    CellDomain3D,
+    Inclusions,
+    Inclusions2D,
+    Inclusions3D,
+)
 from .optim import OptimisationProblem
+from .shapes_3d import Shape3DPose
 from .utils import PI
 
 
@@ -479,6 +489,426 @@ class CellShapes2DOverlap(ShapesOverlap):
                 positions[i, 2] = oub
             elif positions[i, 2] < olb:
                 positions[i, 2] = olb
+
+        self._eval_count["proj"] += 1
+        return self._as_flat(positions)
+
+
+class CellShapes3DOverlap(ShapesOverlap):
+    r"""
+    Overlap penalty cost and analytic gradient for 3D cell packing.
+
+    Approximates each 3D inclusion as a union of body-frame spheres obtained via
+    :meth:`~shapeforge.shapes_3d.Shape3D.union_of_spheres`. Computes the aggregate
+    overlap potential:
+
+    $$f(x) = \sum_{k < l} \max\left(0, (r_k^{\text{eff}} + r_l^{\text{eff}}) - d_{kl}\right)^2$$
+
+    and its 6-DOF analytic gradient
+    $\nabla f(x) = [\nabla_x f, \nabla_y f, \nabla_z f, \nabla_{r_x} f, \nabla_{r_y} f, \nabla_{r_z} f]$.
+    For origin-centered spherical inclusions, rotational trigonometry and torque
+    evaluations are skipped automatically for zero-overhead performance.
+
+    Parameters
+    ----------
+    domain : CellDomain3D
+        The 3D cuboid domain.
+    shapes : Inclusions3D
+        The collection of 3D inclusions to pack.
+    periodicity : bool, optional
+        Whether 3-torus periodic boundary conditions are enabled (default: False).
+    buffer_thickness_ratio : float, optional
+        Minimum gap fraction applied to equivalent sphere radii (default: 0.05).
+    proj_buffer_ratio : float, optional
+        Projection boundary damping ratio for non-periodic domains (default: 2.0).
+    rng : np.random.Generator, optional
+        Random generator for projection damping.
+    dof_mode : {'5dof', '6dof'}, optional
+        Rotational parameterization mode (default: ``'5dof'``):
+
+        * ``'5dof'``: Closed-form spherical-angle formulation
+          ``(x, y, z, theta, phi)`` following Nakka et al. (2022) for spheres and
+          axisymmetric inclusions (fibers, cylinders, spheroids aligned along
+          local $Z$), eliminating the redundant roll DOF.
+        * ``'6dof'``: Full rigid-body translation + Euler XYZ angles
+          ``(x, y, z, rx, ry, rz)`` for arbitrary non-axisymmetric 3D shapes
+          (e.g., triaxial ellipsoids, curved fibers, platelets).
+    """
+
+    def __init__(
+        self,
+        domain: CellDomain3D,
+        shapes: Inclusions3D,
+        *,
+        periodicity: bool = False,
+        buffer_thickness_ratio: float = 0.05,
+        proj_buffer_ratio: float = 2.0,
+        rng: np.random.Generator | None = None,
+        dof_mode: Literal["6dof", "5dof"] = "5dof",
+    ) -> None:
+        dof_mode_l = str(dof_mode).lower()
+        if dof_mode_l not in ("6dof", "5dof"):
+            raise ValueError(
+                f"Invalid dof_mode '{dof_mode}'. Expected '6dof' or '5dof'."
+            )
+        self.dof_mode: Literal["6dof", "5dof"] = dof_mode_l  # type: ignore[assignment]
+
+        super().__init__(
+            domain,
+            shapes,
+            periodicity=periodicity,
+            buffer_thickness_ratio=buffer_thickness_ratio,
+            proj_buffer_ratio=proj_buffer_ratio,
+            rng=rng,
+        )
+        if self.dof_mode == "5dof":
+            poses_6 = shapes.get_positions(flat=False)
+            poses_5 = poses_6[:, [0, 1, 2, 5, 4]]
+            self.x0 = self._as_flat(poses_5)
+
+        bounds_dict = domain.bounds.to_dict()
+        self._xmin = float(bounds_dict["x_min"])
+        self._xmax = float(bounds_dict["x_max"])
+        self._ymin = float(bounds_dict["y_min"])
+        self._ymax = float(bounds_dict["y_max"])
+        self._zmin = float(bounds_dict["z_min"])
+        self._zmax = float(bounds_dict["z_max"])
+        self._Lx = self._xmax - self._xmin
+        self._Ly = self._ymax - self._ymin
+        self._Lz = self._zmax - self._zmin
+        self._boxsize: np.ndarray | None = (
+            np.array([self._Lx, self._Ly, self._Lz], dtype=float)
+            if periodicity
+            else None
+        )
+
+        if self.periodicity:
+            self.x0 = self.projection(self.x0)
+
+        eq_radii = shapes.get_equivalent_sphere_radii()
+        self._ssd = eq_radii * buffer_thickness_ratio
+        self._radii = eq_radii
+
+        self._templates = self._build_templates()
+        self._build_sphere_arrays()
+        self._cache_x: np.ndarray | None = None
+        self._cache: tuple[float, np.ndarray] | None = None
+
+    def _build_templates(self) -> list[np.ndarray]:
+        """Extract body-frame spheres ``(px, py, pz, r)`` at pose ``(0..0)``."""
+        templates: list[np.ndarray] = []
+        zero_pose = Shape3DPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        for shape in self.shapes:
+            original_pose = shape.position
+            shape.position = zero_pose
+            spheres = shape.union_of_spheres()
+            shape.position = original_pose
+            templates.append(np.asarray(spheres, dtype=float))
+        return templates
+
+    def _build_sphere_arrays(self) -> None:
+        """Flatten sphere templates into vectorized NumPy buffers."""
+        shape_idx_list = []
+        px_list = []
+        py_list = []
+        pz_list = []
+        r_list = []
+        ssd_list = []
+        for i, tpl in enumerate(self._templates):
+            for row in tpl:
+                shape_idx_list.append(i)
+                px_list.append(row[0])
+                py_list.append(row[1])
+                pz_list.append(row[2])
+                r_list.append(row[3])
+                ssd_list.append(self._ssd[i])
+
+        self._shape_idx = np.array(shape_idx_list, dtype=int)
+        self._local_px = np.array(px_list, dtype=float)
+        self._local_py = np.array(py_list, dtype=float)
+        self._local_pz = np.array(pz_list, dtype=float)
+        self._sphere_radii = np.array(r_list, dtype=float)
+        self._sphere_ssds = np.array(ssd_list, dtype=float)
+        self._sphere_eff_radii = self._sphere_radii + self._sphere_ssds
+
+        self._all_origin_centered = bool(
+            np.all(self._local_px == 0.0)
+            and np.all(self._local_py == 0.0)
+            and np.all(self._local_pz == 0.0)
+        )
+
+        if len(self._sphere_eff_radii) >= 2:
+            sorted_eff = np.sort(self._sphere_eff_radii)
+            self._max_reach = float(sorted_eff[-1] + sorted_eff[-2])
+        elif len(self._sphere_eff_radii) == 1:
+            self._max_reach = float(2.0 * self._sphere_eff_radii[0])
+        else:
+            self._max_reach = 0.0
+
+    def to_pose_matrix_6dof(self, x: np.ndarray) -> np.ndarray:
+        """
+        Convert a 5-DOF or 6-DOF flattened pose vector into an ``(N, 6)`` matrix.
+        """
+        mat = self._as_matrix(x)
+        if self.dof_mode == "6dof":
+            return mat
+        out = np.zeros((self.num_inclusions, 6), dtype=float)
+        out[:, 0:3] = mat[:, 0:3]
+        out[:, 4] = mat[:, 4]  # ry = phi
+        out[:, 5] = mat[:, 3]  # rz = theta
+        return out
+
+    def _evaluate(self, x: np.ndarray) -> tuple[float, np.ndarray]:
+        """Evaluate 3D overlap cost and analytic gradient (5-DOF or 6-DOF) jointly."""
+        x = np.asarray(x, dtype=float)
+        if self._cache_x is not None and np.array_equal(x, self._cache_x):
+            return self._cache
+
+        pos = self._as_matrix(x)
+        N = self.num_inclusions
+        K = len(self._shape_idx)
+
+        xs = pos[:, 0]
+        ys = pos[:, 1]
+        zs = pos[:, 2]
+
+        if self._all_origin_centered:
+            cx = xs[self._shape_idx]
+            cy = ys[self._shape_idx]
+            cz = zs[self._shape_idx]
+        elif self.dof_mode == "5dof":
+            theta = pos[:, 3]
+            phi = pos[:, 4]
+            cth, sth = np.cos(theta), np.sin(theta)
+            cph, sph = np.cos(phi), np.sin(phi)
+
+            idx = self._shape_idx
+            cthi, sthi = cth[idx], sth[idx]
+            cphi, sphi = cph[idx], sph[idx]
+            px, py, pz = self._local_px, self._local_py, self._local_pz
+
+            dx_rel = cphi * cthi * px - sthi * py + cthi * sphi * pz
+            dy_rel = cphi * sthi * px + cthi * py + sthi * sphi * pz
+            dz_rel = -sphi * px + cphi * pz
+
+            cx = xs[idx] + dx_rel
+            cy = ys[idx] + dy_rel
+            cz = zs[idx] + dz_rel
+        else:
+            rx = pos[:, 3]
+            ry = pos[:, 4]
+            rz = pos[:, 5]
+            crx, srx = np.cos(rx), np.sin(rx)
+            cry, sry = np.cos(ry), np.sin(ry)
+            crz, srz = np.cos(rz), np.sin(rz)
+
+            idx = self._shape_idx
+            cxi, sxi = crx[idx], srx[idx]
+            cyi, syi = cry[idx], sry[idx]
+            czi, szi = crz[idx], srz[idx]
+            px, py, pz = self._local_px, self._local_py, self._local_pz
+
+            r00 = cyi * czi
+            r01 = czi * sxi * syi - cxi * szi
+            r02 = cxi * czi * syi + sxi * szi
+            r10 = cyi * szi
+            r11 = cxi * czi + sxi * syi * szi
+            r12 = cxi * syi * szi - czi * sxi
+            r20 = -syi
+            r21 = cyi * sxi
+            r22 = cxi * cyi
+
+            cx = xs[idx] + r00 * px + r01 * py + r02 * pz
+            cy = ys[idx] + r10 * px + r11 * py + r12 * pz
+            cz = zs[idx] + r20 * px + r21 * py + r22 * pz
+
+        if self.periodicity:
+            cx_tree = np.clip(
+                np.mod(cx - self._xmin, self._Lx),
+                0.0,
+                np.nextafter(self._Lx, 0.0),
+            )
+            cy_tree = np.clip(
+                np.mod(cy - self._ymin, self._Ly),
+                0.0,
+                np.nextafter(self._Ly, 0.0),
+            )
+            cz_tree = np.clip(
+                np.mod(cz - self._zmin, self._Lz),
+                0.0,
+                np.nextafter(self._Lz, 0.0),
+            )
+            pts = np.column_stack((cx_tree, cy_tree, cz_tree))
+            tree = cKDTree(pts, boxsize=self._boxsize)
+        else:
+            pts = np.column_stack((cx, cy, cz))
+            tree = cKDTree(pts)
+
+        pairs = tree.query_pairs(r=self._max_reach, output_type="ndarray")
+
+        cost = 0.0
+        gcx = np.zeros(K, dtype=float)
+        gcy = np.zeros(K, dtype=float)
+        gcz = np.zeros(K, dtype=float)
+
+        if len(pairs) > 0:
+            k = pairs[:, 0]
+            l = pairs[:, 1]
+            diff_shape = self._shape_idx[k] != self._shape_idx[l]
+
+            if diff_shape.any():
+                k = k[diff_shape]
+                l = l[diff_shape]
+
+                if self.periodicity:
+                    dx = cx_tree[k] - cx_tree[l]
+                    dy = cy_tree[k] - cy_tree[l]
+                    dz = cz_tree[k] - cz_tree[l]
+                    dx = dx - self._Lx * np.round(dx / self._Lx)
+                    dy = dy - self._Ly * np.round(dy / self._Ly)
+                    dz = dz - self._Lz * np.round(dz / self._Lz)
+                else:
+                    dx = cx[k] - cx[l]
+                    dy = cy[k] - cy[l]
+                    dz = cz[k] - cz[l]
+
+                d = np.sqrt(dx * dx + dy * dy + dz * dz)
+                c = (
+                    self._sphere_eff_radii[k] + self._sphere_eff_radii[l]
+                ) - d
+                mask = c > 0.0
+                if mask.any():
+                    k_act = k[mask]
+                    l_act = l[mask]
+                    c_act = c[mask]
+                    d_act = d[mask]
+
+                    cost = float(np.sum(c_act**2))
+                    w = -2.0 * c_act / np.maximum(d_act, 1e-12)
+                    w_dx = w * dx[mask]
+                    w_dy = w * dy[mask]
+                    w_dz = w * dz[mask]
+
+                    np.add.at(gcx, k_act, w_dx)
+                    np.add.at(gcx, l_act, -w_dx)
+                    np.add.at(gcy, k_act, w_dy)
+                    np.add.at(gcy, l_act, -w_dy)
+                    np.add.at(gcz, k_act, w_dz)
+                    np.add.at(gcz, l_act, -w_dz)
+
+        gx = np.zeros(N, dtype=float)
+        gy = np.zeros(N, dtype=float)
+        gz = np.zeros(N, dtype=float)
+        np.add.at(gx, self._shape_idx, gcx)
+        np.add.at(gy, self._shape_idx, gcy)
+        np.add.at(gz, self._shape_idx, gcz)
+
+        if self.dof_mode == "5dof":
+            gtheta = np.zeros(N, dtype=float)
+            gphi = np.zeros(N, dtype=float)
+            if not self._all_origin_centered:
+                dtheta_k = (-dy_rel) * gcx + dx_rel * gcy
+                dphi_xy = -sphi * px + cphi * pz
+                dphi_k = (
+                    gcx * (cthi * dphi_xy)
+                    + gcy * (sthi * dphi_xy)
+                    + gcz * (-cphi * px - sphi * pz)
+                )
+                np.add.at(gtheta, idx, dtheta_k)
+                np.add.at(gphi, idx, dphi_k)
+            grad = np.concatenate([gx, gy, gz, gtheta, gphi])
+        else:
+            grx = np.zeros(N, dtype=float)
+            gry = np.zeros(N, dtype=float)
+            grz = np.zeros(N, dtype=float)
+
+            if not self._all_origin_centered:
+                drx_01 = czi * cxi * syi + sxi * szi
+                drx_02 = -sxi * czi * syi + cxi * szi
+                drx_11 = -sxi * czi + cxi * syi * szi
+                drx_12 = -sxi * syi * szi - czi * cxi
+                drx_21 = cyi * cxi
+                drx_22 = -sxi * cyi
+
+                dry_00 = -syi * czi
+                dry_01 = czi * sxi * cyi
+                dry_02 = cxi * czi * cyi
+                dry_10 = -syi * szi
+                dry_11 = sxi * cyi * szi
+                dry_12 = cxi * cyi * szi
+                dry_20 = -cyi
+                dry_21 = -syi * sxi
+                dry_22 = -cxi * syi
+
+                drz_00 = -r10
+                drz_01 = -r11
+                drz_02 = -r12
+                drz_10 = r00
+                drz_11 = r01
+                drz_12 = r02
+
+                drx_k = (
+                    gcx * (drx_01 * py + drx_02 * pz)
+                    + gcy * (drx_11 * py + drx_12 * pz)
+                    + gcz * (drx_21 * py + drx_22 * pz)
+                )
+                dry_k = (
+                    gcx * (dry_00 * px + dry_01 * py + dry_02 * pz)
+                    + gcy * (dry_10 * px + dry_11 * py + dry_12 * pz)
+                    + gcz * (dry_20 * px + dry_21 * py + dry_22 * pz)
+                )
+                drz_k = (
+                    gcx * (drz_00 * px + drz_01 * py + drz_02 * pz)
+                    + gcy * (drz_10 * px + drz_11 * py + drz_12 * pz)
+                )
+                np.add.at(grx, idx, drx_k)
+                np.add.at(gry, idx, dry_k)
+                np.add.at(grz, idx, drz_k)
+
+            grad = np.concatenate([gx, gy, gz, grx, gry, grz])
+
+        self._cache_x = x.copy()
+        self._cache = (cost, grad)
+        return self._cache
+
+    def func(self, x: np.ndarray) -> float:
+        """Evaluate scalar 3D overlap cost at flattened 6-DOF pose vector ``x``."""
+        self._eval_count["func"] += 1
+        return self._evaluate(x)[0]
+
+    def grad(self, x: np.ndarray) -> np.ndarray:
+        """Evaluate analytic 6-DOF gradient vector at pose vector ``x``."""
+        self._eval_count["grad"] += 1
+        return self._evaluate(x)[1]
+
+    def projection(self, x: np.ndarray) -> np.ndarray:
+        """Project candidate 6-DOF poses onto the 3D domain constraints."""
+        if self.periodicity:
+            self._eval_count["proj"] += 1
+            return x.copy()
+
+        positions = self._as_matrix(x)
+        xlb, xub = self._xmin, self._xmax
+        ylb, yub = self._ymin, self._ymax
+        zlb, zub = self._zmin, self._zmax
+        olb, oub = 0.0, 2.0 * PI
+
+        for i in range(self.num_inclusions):
+            for col, (lb, ub) in enumerate(((xlb, xub), (ylb, yub), (zlb, zub))):
+                buf_len = min(
+                    self.proj_buffer_ratio * self._radii[i] * float(self.rng.random()),
+                    0.5 * (ub - lb),
+                )
+                if positions[i, col] > ub:
+                    positions[i, col] = ub - buf_len
+                elif positions[i, col] < lb:
+                    positions[i, col] = lb + buf_len
+
+            for col in range(3, positions.shape[1]):
+                if positions[i, col] > oub:
+                    positions[i, col] = oub
+                elif positions[i, col] < olb:
+                    positions[i, col] = olb
 
         self._eval_count["proj"] += 1
         return self._as_flat(positions)

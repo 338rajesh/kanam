@@ -24,6 +24,16 @@ UI Presets (``shapeforge.ui.presets``)
    :undoc-members:
    :show-inheritance:
 
+UI Viewports (``shapeforge.ui.viewport``)
+==========================================
+
+.. currentmodule:: shapeforge.ui.viewport
+
+.. automodule:: shapeforge.ui.viewport
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 UI Backend Services (``shapeforge.ui.backend``)
 ===============================================
 

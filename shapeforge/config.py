@@ -34,6 +34,7 @@ from typing import Any
 from gbox.core.utils import Bounds2DRectangular, Validator
 
 from .registry import ShapeRegistry
+from .shapes_3d import Bounds3DCuboid
 from .utils import DistributionSpec, _load_dict
 
 ALLOWABLE_EXPORT_FORMATS: set[str] = {
@@ -47,6 +48,9 @@ ALLOWABLE_EXPORT_FORMATS: set[str] = {
     "yml",
     "yaml",
     "npz",
+    "vtk",
+    "vtu",
+    "stl",
 }
 
 
@@ -113,18 +117,25 @@ class MetadataConfig:
 @dataclass(frozen=True, slots=True)
 class DomainConfig:
     """
-    Spatial domain geometry specification.
+    Spatial domain geometry specification (2D rectangle or 3D cuboid).
 
     Parameters
     ----------
     shape : str
-        Domain boundary type (e.g., ``'rectangle'``).
-    bounds : Bounds2DRectangular
-        Bounding box specifying $[x_{\\min}, y_{\\min}, x_{\\max}, y_{\\max}]$.
+        Domain boundary type (e.g., ``'rectangle'`` for 2D, ``'cuboid'`` or
+        ``'box'`` for 3D).
+    bounds : Bounds2DRectangular or Bounds3DCuboid
+        Bounding box specifying either 2D bounds ``(x_min, y_min, x_max, y_max)``
+        or 3D bounds ``(x_min, y_min, z_min, x_max, y_max, z_max)``.
     """
 
     shape: str
-    bounds: Bounds2DRectangular
+    bounds: Bounds2DRectangular | Bounds3DCuboid
+
+    @property
+    def dimension(self) -> int:
+        """Spatial dimension inferred from the domain bounds (``2`` or ``3``)."""
+        return 3 if isinstance(self.bounds, Bounds3DCuboid) else 2
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> DomainConfig:
@@ -134,8 +145,8 @@ class DomainConfig:
         Parameters
         ----------
         data : dict[str, Any]
-            Dictionary with keys ``'shape'`` and ``'bounds'`` (mapping of
-            ``'x_min'``, ``'y_min'``, ``'x_max'``, ``'y_max'``).
+            Dictionary with keys ``'shape'`` and ``'bounds'`` (either 4 keys for 2D
+            or 6 keys with ``z_min`` / ``z_max`` for 3D).
 
         Returns
         -------
@@ -155,19 +166,34 @@ class DomainConfig:
             reject_extra_keys=True,
         )
 
-        bounds = Validator.as_dict(
-            data["bounds"],
-            name="domain.bounds",
-            keys=["x_min", "y_min", "x_max", "y_max"],
-            types=[Number, Number, Number, Number],
-            reject_extra_keys=True,
-        )
-        bounds = {k: float(v) for k, v in bounds.items()}
-        bounds = Bounds2DRectangular(**bounds)
+        raw_bounds = data["bounds"]
+        is_3d = "z_min" in raw_bounds or "z_max" in raw_bounds
+        if is_3d:
+            bounds_dict = Validator.as_dict(
+                raw_bounds,
+                name="domain.bounds",
+                keys=["x_min", "y_min", "z_min", "x_max", "y_max", "z_max"],
+                types=[Number] * 6,
+                reject_extra_keys=True,
+            )
+            bounds_obj: Bounds2DRectangular | Bounds3DCuboid = Bounds3DCuboid(
+                **{k: float(v) for k, v in bounds_dict.items()}
+            )
+        else:
+            bounds_dict = Validator.as_dict(
+                raw_bounds,
+                name="domain.bounds",
+                keys=["x_min", "y_min", "x_max", "y_max"],
+                types=[Number, Number, Number, Number],
+                reject_extra_keys=True,
+            )
+            bounds_obj = Bounds2DRectangular(
+                **{k: float(v) for k, v in bounds_dict.items()}
+            )
 
         return cls(
             shape=data["shape"],
-            bounds=bounds,
+            bounds=bounds_obj,
         )
 
 
@@ -198,7 +224,9 @@ class ShapeConfig:
     params: dict[str, float | DistributionSpec]
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> ShapeConfig:
+    def from_dict(
+        cls, data: dict[str, Any], *, dim: int | None = None
+    ) -> ShapeConfig:
         """
         Construct and validate a ShapeConfig instance from a raw dictionary.
 
@@ -206,6 +234,8 @@ class ShapeConfig:
         ----------
         data : dict[str, Any]
             Dictionary containing ``'name'``, ``'volume_fraction'``, and ``'params'``.
+        dim : {2, 3} or None, optional
+            Expected spatial dimension when checking shape availability.
 
         Returns
         -------
@@ -229,10 +259,12 @@ class ShapeConfig:
         shape_name = Validator.as_string(
             data["name"], min_length=1, name="shape.name"
         ).lower()
-        if not ShapeRegistry.has(shape_name):
-            available = ShapeRegistry.available_shapes()
+        if not ShapeRegistry.has(shape_name, dim=dim):
+            available = ShapeRegistry.available_shapes(dim=dim)
+            dim_label = f" {dim}D" if dim is not None else ""
             raise ValueError(
-                f"Unknown shape '{shape_name}'. Available shapes: {available}"
+                f"Unknown{dim_label} shape '{shape_name}'. "
+                f"Available{dim_label} shapes: {available}"
             )
 
         volume_fraction = Validator.as_float(
@@ -582,6 +614,11 @@ class ShapeForgeConfig:
     export: ExportConfig
     custom_shapes: tuple[str, ...] = ()
 
+    @property
+    def dimension(self) -> int:
+        """Spatial dimension of the configured domain (``2`` or ``3``)."""
+        return self.domain.dimension
+
     @classmethod
     def from_dict(
         cls, data: dict[str, Any], base_dir: Path | None = None
@@ -652,7 +689,10 @@ class ShapeForgeConfig:
         raw_shapes = Validator.as_sequence(
             data_validated["shapes"], min_length=1
         )
-        shapes = tuple(ShapeConfig.from_dict(shape) for shape in raw_shapes)
+        shapes = tuple(
+            ShapeConfig.from_dict(shape, dim=domain.dimension)
+            for shape in raw_shapes
+        )
         total_volume_fraction = sum(shape.volume_fraction for shape in shapes)
         if total_volume_fraction > 1.0:
             raise ValueError(

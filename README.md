@@ -12,18 +12,63 @@ A high-performance Python package for generating 2D and 3D Representative Volume
 
 ---
 
-Sample generated cells with $65\%$ of area fraction occupied by shapes. 
+Sample generated **2D** cells with $65\%$ area fraction occupied by elliptical and circular inclusions:
+
 | Initial Random Cell | Optimized Non-Overlapping Cell |
 | :-----------------: | :----------------------------: |
 | ![Example initial output](docs/_static/sample_cells/initial_0.png) | ![Example final output](docs/_static/sample_cells/final_0.png) |
 | ![Example initial output](docs/_static/sample_cells/initial_1.png) | ![Example final output](docs/_static/sample_cells/final_1.png) |
 
+Sample generated **3D** periodic spherical RVE with $30\%$ volume fraction (clipped cleanly to the domain box):
+
+| Initial Random 3D Cell | Optimized Non-Overlapping 3D Cell | Planar Cutaway Slice ($Z = 0.55$) |
+| :--------------------: | :-------------------------------: | :-------------------------------: |
+| ![Initial 3D spherical RVE](docs/_static/sample_cells/initial_3d.png) | ![Optimized 3D spherical RVE](docs/_static/sample_cells/final_3d.png) | ![Cutaway slice of 3D spherical RVE](docs/_static/sample_cells/final_3d_sliced.png) |
+
 ---
 
 ## Installation
 
+### Option A: Guided Standalone Installer (No Python Setup Required)
+
+Run a single script that provisions Python 3.14 + a self-contained environment (via `uv`) inside any chosen folder and creates direct browser UI & CLI launchers:
+
+* **Linux / macOS:**
+  ```bash
+  # Install (prompts for directory if --dir is omitted; defaults to ~/shapeforge-studio)
+  bash scripts/install.sh --dir ~/shapeforge-studio
+
+  # Launch the browser studio (double-click Launch-ShapeForge-UI.command on macOS)
+  ~/shapeforge-studio/launch-shapeforge-ui.sh
+
+  # Upgrade an existing installation in place
+  bash scripts/install.sh --dir ~/shapeforge-studio --upgrade
+
+  # Uninstall cleanly (verifies the .shapeforge-install marker before removing)
+  bash scripts/install.sh --dir ~/shapeforge-studio --uninstall
+  ```
+* **Windows (PowerShell):**
+  ```powershell
+  # Install
+  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\shapeforge-studio"
+  # Launch: double-click Launch-ShapeForge-UI.bat inside that folder
+
+  # Upgrade
+  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\shapeforge-studio" -Upgrade
+
+  # Uninstall cleanly (verifies the .shapeforge-install marker before removing)
+  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\shapeforge-studio" -Uninstall
+  ```
+
+*(Because everything lives inside the chosen directory, deleting that folder manually also removes the installation completely without affecting any system Python.)*
+
+### Option B: Standard `pip` or `uv`
+
 ```bash
 pip install shapeforge
+# Optional interactive web studio & 3D PyVista visualization:
+pip install "shapeforge[ui]"      # Trame studio + PyVista
+pip install "shapeforge[viz3d]"   # PyVista 3D rendering/mesh export only
 ```
 
 Or for development with [uv](https://docs.astral.sh/uv/):
@@ -85,16 +130,22 @@ final_cell.plot(
 
 ## Key Features
 
-- **Geometric Inclusions**: Circular and non-circular shapes (such as `Circle`, `Ellipse`), with constant or statistical parameter distributions (via `scipy.stats`).
+- **2D & 3D Geometric Inclusions**:
+  - 2D: Built-in `Circle` and `Ellipse` (via `gbox`), plus arbitrary user-defined `gbox.Shape2D` subclasses.
+  - 3D: Built-in `Sphere` and extensible `shapeforge.Shape3D` subclasses inside `cuboid` domains.
+  - Constant or statistical parameter distributions via `scipy.stats` (including `scale=0.0` for monodisperse cases).
 - **High-Performance Overlap Optimization**:
-  - Vectorized distance queries with `scipy.spatial.cKDTree` and analytical gradients.
-  - Non-Monotone Spectral Projected Gradient (`nmspg`) optimization engine for fast, robust overlap resolution.
+  - Vectorized broad-phase queries with `scipy.spatial.cKDTree` and exact analytical gradients (`5dof` default for spheres and axisymmetric inclusions along local $Z$, or `6dof` full Euler XYZ kinematics for arbitrary non-axisymmetric shapes).
+  - Non-Monotone Spectral Projected Gradient (`nmspg`) optimization engine for fast, robust overlap resolution in 2D (8-neighbor PBC) and 3D (26-neighbor PBC).
 - **Advanced Spatial Initialization**:
   - Spatial point initialization with `uniform` random sampling, **Latin Hypercube Sampling (`lhs`)**, or **Sobol low-discrepancy sequences (`sobol`)** via `scipy.stats.qmc`.
 - **Exact Volume Fraction Bounds**:
   - Option to dynamically scale domain bounds (`packing.adjust_bounds_to_exact_vf`) to achieve exact target volume fractions.
+- **Interactive Web Studio (`shapeforge-ui`) & PyVista 3D Viewing**:
+  - Launch a Trame + Vuetify 3 browser studio for live YAML validation, 2D/3D presets, real-time NM-SPG progress/cancellation, interactive PyVista 3D rendering, **2D-to-3D extrusion with custom thickness**, and single/ZIP exports.
 - **Config-Driven Multi-Format Export**:
-  - Raster images: `.png`, `.jpg`, `.pdf` with customizable dimensions, DPI, background, and facecolor.
+  - Raster/vector images: `.png`, `.jpg`, `.pdf` with customizable dimensions, DPI, background, and facecolor (Matplotlib for 2D, PyVista off-screen for 3D).
+  - 3D meshes: `.vtk`, `.vtu`, and `.stl` (from 3D cells or extruded 2D cells).
   - Cell serialization: `.json`, `.yaml`, `.pkl`, and `.npz` with lossless round-trip saving and loading (`Cell.save()` / `Cell.load()`).
   - Raw microstructure arrays: `.npy` binary arrays ready for machine learning and finite element pipelines.
   - Diagnostic convergence curves: Automatically plots objective function and gradient norm histories.
@@ -235,13 +286,59 @@ shapeforge config.yaml --custom-shapes shapes/my_custom_shapes.py
 
 ---
 
+## Interactive Web Studio (`shapeforge-ui`)
+
+Launch the Trame + Vuetify 3 browser studio for interactive 2D/3D RVE generation, live YAML editing and validation, PyVista 3D inspection (with matrix opacity, bounding-box clipping, planar slicing, and fullscreen mode), 2D-to-3D extrusion, and multi-format export:
+
+```bash
+shapeforge-ui
+```
+
+### UI Screenshots
+
+**Home — Feature Overview & Quick-Start Presets**
+
+![ShapeForge Studio Home](docs/_static/ui/HomeSF.png)
+
+**Generate Studio — Live YAML Editor & Interactive 3D PyVista Viewport**
+
+![ShapeForge Generate Studio](docs/_static/ui/GenerationSF.png)
+
+**Cell Inspector — Saved RVE Metrics, Planar Slicing & Mesh Export**
+
+![ShapeForge Cell Inspector](docs/_static/ui/InspectorSF.png)
+
+---
+
+## 3D Spherical RVE Example
+
+```yaml
+domain:
+  shape: cuboid
+  bounds:
+    x_min: 0.0
+    y_min: 0.0
+    z_min: 0.0
+    x_max: 15.0
+    y_max: 15.0
+    z_max: 15.0
+
+shapes:
+  - name: Sphere
+    volume_fraction: 0.25
+    params:
+      radius: uniform(0.8, 0.5)
+```
+
+---
+
 ## Architecture
 
 A **Cell** consists of:
-- **Domain**: Spatial boundary (e.g. `CellDomain2D` with rectangular bounds).
-- **Inclusions**: Collection of shapes (`Inclusions2D`) containing `gb.Shape2D` objects.
-  - **Positional parameters**: Centroid coordinates $(x, y)$ and orientation angle $\theta$. These are optimized by the solver while preserving shape sizes.
-  - **Size parameters**: Semi-major length, semi-minor length, radius, etc. Defined either as fixed numbers or continuous distributions (`norm`, `uniform`, `lognorm`, etc.).
+- **Domain**: Spatial boundary (`CellDomain2D` with `Bounds2DRectangular` or `CellDomain3D` with `Bounds3DCuboid`).
+- **Inclusions**: Collection of shapes (`Inclusions2D` containing `gb.Shape2D` objects or `Inclusions3D` containing `Shape3D` objects).
+  - **Positional parameters**: Centroid $(x, y)$ and orientation $\theta$ in 2D; $(x, y, z)$ with `5dof` $(\theta, \phi)$ (default) or `6dof` Euler XYZ $(r_x, r_y, r_z)$ in 3D.
+  - **Size parameters**: Radius, semi-major/minor lengths, etc. Defined either as fixed numbers or `scipy.stats` distributions (`norm`, `uniform`, `lognorm`, including `scale=0.0` for constant sampling).
 
 ---
 

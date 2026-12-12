@@ -348,3 +348,100 @@ Saved unit cell configurations can be loaded back into memory for further geomet
    overlaps = cell.shapes.get_bbox_overlap_pairs()
    print(f"Number of overlapping bounding box pairs: {len(overlaps)}")
 
+Example 7: 3D Spherical RVE Generation & Mesh Export
+====================================================
+
+ShapeForge natively supports 3D cuboid domains, polydisperse or monodisperse ``Sphere`` inclusions (including ``scale=0.0``), 26-neighbor periodic boundary conditions, 5-DOF / 6-DOF analytical gradients, PyVista visualization, and VTK/VTU/STL mesh export.
+
+Configuration (``spheres_3d.yaml``)
+-----------------------------------
+
+.. code-block:: yaml
+
+   num_cells: 1
+   metadata:
+     title: spheres-3d-rve
+     rng_seed: 42
+     log_level: info
+
+   domain:
+     shape: cuboid
+     bounds:
+       x_min: 0.0
+       y_min: 0.0
+       z_min: 0.0
+       x_max: 15.0
+       y_max: 15.0
+       z_max: 15.0
+
+   shapes:
+     - name: Sphere
+       volume_fraction: 0.25
+       params:
+         radius: uniform(0.8, 0.5)  # use scale=0.0 for constant radius
+
+   packing:
+     periodicity: true
+     min_gap_ratio: 0.05
+     proj_buffer_ratio: 1.0
+     adjust_bounds_to_exact_vf: false
+
+   solver:
+     init_method: sobol
+     optimiser:
+       name: nmspg
+       iter_max: 500
+       epsilon: 1.0e-6
+       dof_mode: 5dof  # default; use 6dof for non-axisymmetric Shape3D subclasses
+
+   export:
+     output_dir: ./output_3d_spheres
+     as_array: false
+     formats:
+       - png
+       - json
+       - stl
+     background: 20
+     facecolor: 235
+     image_dimensions: [512, 512]
+     dpi: 100
+
+Python API & Extruding a 2D Cell to 3D Mesh
+-------------------------------------------
+
+.. code-block:: python
+
+   from shapeforge import generate_cell_3d, Cell
+
+   cells = generate_cell_3d("spheres_3d.yaml")
+   _, cell_3d = cells[0]
+   print("Realized 3D VF:", cell_3d.shapes.volume_fraction(cell_3d.domain.volume))
+
+   # Export a saved 2D cell extruded along +Z by thickness=2.0 to STL
+   cell_2d = Cell.load("output_circles/final_0.json")
+   cell_2d.save("extruded_2d.stl", overwrite=True, extrude_thickness=2.0)
+
+Sample 3D Outputs
+-----------------
+
+.. list-table::
+   :align: center
+   :widths: 33 33 33
+
+   * - .. figure:: _static/sample_cells/initial_3d.png
+          :width: 100%
+          :alt: Initial random 3D spherical RVE
+
+          Initial Random 3D RVE
+     - .. figure:: _static/sample_cells/final_3d.png
+          :width: 100%
+          :alt: Optimized 3D spherical RVE
+
+          Optimized Periodic 3D RVE
+     - .. figure:: _static/sample_cells/final_3d_sliced.png
+          :width: 100%
+          :alt: Cutaway slice of 3D spherical RVE
+
+          Planar Cutaway Slice (:math:`Z = 0.55`)
+
+

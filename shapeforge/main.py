@@ -21,10 +21,17 @@ from typing import Any
 import gbox as gb
 import numpy as np
 
-from .cell import Cell, CellDomain2D, initialise_shapes_2d
+from .cell import (
+    Cell,
+    CellDomain2D,
+    CellDomain3D,
+    initialise_shapes_2d,
+    initialise_shapes_3d,
+)
 from .config import ShapeForgeConfig
 from .optim import OptimisationResult
-from .overlap_optim import CellShapes2DOverlap
+from .overlap_optim import CellShapes2DOverlap, CellShapes3DOverlap
+from .shapes_3d import Bounds3DCuboid
 from .utils import _load_dict, get_logger, plot_f_and_g_norms
 
 logger = get_logger(__name__)
@@ -59,7 +66,7 @@ class CellGenerationRecord:
     elapsed_seconds: float
 
 
-def _generate_cell_2d_core(
+def _generate_cells_core(
     cfg: ShapeForgeConfig,
     *,
     export_files: bool = True,
@@ -69,12 +76,12 @@ def _generate_cell_2d_core(
     on_cell_complete: Callable[[CellGenerationRecord], None] | None = None,
 ) -> list[CellGenerationRecord]:
     """
-    Execute the core cell generation loop across all requested unit cells.
+    Execute the core 2D or 3D cell generation loop across all requested unit cells.
 
     Parameters
     ----------
     cfg : ShapeForgeConfig
-        Fully validated configuration object.
+        Fully validated configuration object (2D or 3D).
     export_files : bool, optional
         Whether to write cell images, serialized data files, and convergence plots
         to ``cfg.export.output_dir`` (default: True).
@@ -98,6 +105,7 @@ def _generate_cell_2d_core(
     if export_files:
         out_dir.mkdir(parents=True, exist_ok=True)
 
+    is_3d = cfg.dimension == 3
     records: list[CellGenerationRecord] = []
 
     solver_options: dict[str, Any] = {
@@ -119,6 +127,7 @@ def _generate_cell_2d_core(
         solver_options["method"] = opt_user_cfg.pop("name")
     if "max_iter" in opt_user_cfg:
         solver_options["iter_max"] = opt_user_cfg.pop("max_iter")
+    dof_mode = opt_user_cfg.pop("dof_mode", "5dof")
     solver_options.update(opt_user_cfg)
 
     plot_kwargs = {
@@ -136,39 +145,70 @@ def _generate_cell_2d_core(
     data_formats = [
         fmt
         for fmt in cfg.export.formats
-        if fmt.lower() in ("json", "pkl", "pickle", "yaml", "yml", "npz")
+        if fmt.lower()
+        in ("json", "pkl", "pickle", "yaml", "yml", "npz", "vtk", "vtu", "stl")
     ]
 
     for index in range(cfg.num_cells):
         t0 = time.perf_counter()
         rng_seed = cfg.metadata.rng_seed + index
         rng = np.random.default_rng(seed=rng_seed)
-        logger.info(f"Generating cell {index} with seed {rng_seed}")
+        logger.info(f"Generating {'3D' if is_3d else '2D'} cell {index} with seed {rng_seed}")
 
-        cell_domain = CellDomain2D(bounds=cfg.domain.bounds)
-        logger.debug("  Domain of cell is created")
-
-        shapes = initialise_shapes_2d(
-            cell_domain,
-            cfg.shapes,
-            rng=rng,
-            init_method=cfg.solver.init_method,
-        )
+        if is_3d:
+            cell_domain: CellDomain2D | CellDomain3D = CellDomain3D(
+                bounds=cfg.domain.bounds
+            )
+            shapes = initialise_shapes_3d(
+                cell_domain,
+                cfg.shapes,
+                rng=rng,
+                init_method=cfg.solver.init_method,
+            )
+        else:
+            cell_domain = CellDomain2D(bounds=cfg.domain.bounds)
+            shapes = initialise_shapes_2d(
+                cell_domain,
+                cfg.shapes,
+                rng=rng,
+                init_method=cfg.solver.init_method,
+            )
         logger.debug(f"  Cell is initialised with {len(shapes)} shapes.")
 
         if cfg.packing.adjust_bounds_to_exact_vf:
             target_vf = sum(s.volume_fraction for s in cfg.shapes)
             if target_vf > 0.0:
-                actual_area = shapes.area
-                required_domain_area = actual_area / target_vf
-                scale = np.sqrt(required_domain_area / cell_domain.area)
-                x_min, x_max = cell_domain.x_bounds
-                y_min, y_max = cell_domain.y_bounds
-                new_x_max = x_min + (x_max - x_min) * scale
-                new_y_max = y_min + (y_max - y_min) * scale
-                cell_domain = CellDomain2D(
-                    gb.Bounds2DRectangular(x_min, y_min, new_x_max, new_y_max)
-                )
+                if is_3d:
+                    actual_vol = shapes.volume
+                    required_domain_vol = actual_vol / target_vf
+                    scale = float(np.cbrt(required_domain_vol / cell_domain.volume))
+                    x_min, x_max = cell_domain.x_bounds
+                    y_min, y_max = cell_domain.y_bounds
+                    z_min, z_max = cell_domain.z_bounds
+                    cell_domain = CellDomain3D(
+                        Bounds3DCuboid(
+                            x_min,
+                            y_min,
+                            z_min,
+                            x_min + (x_max - x_min) * scale,
+                            y_min + (y_max - y_min) * scale,
+                            z_min + (z_max - z_min) * scale,
+                        )
+                    )
+                else:
+                    actual_area = shapes.area
+                    required_domain_area = actual_area / target_vf
+                    scale = float(np.sqrt(required_domain_area / cell_domain.area))
+                    x_min, x_max = cell_domain.x_bounds
+                    y_min, y_max = cell_domain.y_bounds
+                    cell_domain = CellDomain2D(
+                        gb.Bounds2DRectangular(
+                            x_min,
+                            y_min,
+                            x_min + (x_max - x_min) * scale,
+                            y_min + (y_max - y_min) * scale,
+                        )
+                    )
                 logger.debug(
                     f"  Adjusted domain bounds to {cell_domain.domain} "
                     f"for exact volume fraction {target_vf:.4f}"
@@ -178,10 +218,9 @@ def _generate_cell_2d_core(
         logger.debug("  Cell object containing shapes and domain is created")
 
         initial_copy = cell.clone()
-        if cfg.packing.periodicity:
-            initial_export = initial_copy.make_periodic()
-        else:
-            initial_export = initial_copy
+        initial_export = (
+            initial_copy.make_periodic() if cfg.packing.periodicity else initial_copy
+        )
 
         # Render/export initial cell
         if export_files:
@@ -200,21 +239,36 @@ def _generate_cell_2d_core(
         else:
             initial_arr = None
 
-        logger.debug("  A copy of the cell is created for comparison")
-
         # Solving the overlap
-        overlap_problem = CellShapes2DOverlap(
-            cell.domain,
-            cell.shapes,
-            periodicity=cfg.packing.periodicity,
-            buffer_thickness_ratio=cfg.packing.min_gap_ratio,
-            proj_buffer_ratio=(
-                cfg.packing.proj_buffer_ratio
-                if cfg.packing.proj_buffer_ratio is not None
-                else 2.0
-            ),
-            rng=rng,
-        )
+        if is_3d:
+            overlap_problem: CellShapes2DOverlap | CellShapes3DOverlap = (
+                CellShapes3DOverlap(
+                    cell.domain,  # type: ignore[arg-type]
+                    cell.shapes,  # type: ignore[arg-type]
+                    periodicity=cfg.packing.periodicity,
+                    buffer_thickness_ratio=cfg.packing.min_gap_ratio,
+                    proj_buffer_ratio=(
+                        cfg.packing.proj_buffer_ratio
+                        if cfg.packing.proj_buffer_ratio is not None
+                        else 2.0
+                    ),
+                    rng=rng,
+                    dof_mode=dof_mode,
+                )
+            )
+        else:
+            overlap_problem = CellShapes2DOverlap(
+                cell.domain,  # type: ignore[arg-type]
+                cell.shapes,  # type: ignore[arg-type]
+                periodicity=cfg.packing.periodicity,
+                buffer_thickness_ratio=cfg.packing.min_gap_ratio,
+                proj_buffer_ratio=(
+                    cfg.packing.proj_buffer_ratio
+                    if cfg.packing.proj_buffer_ratio is not None
+                    else 2.0
+                ),
+                rng=rng,
+            )
 
         cancelled = [False]
         per_cell_solver_options = dict(solver_options)
@@ -247,7 +301,10 @@ def _generate_cell_2d_core(
             logger.warning(f"  {solution.failure_message}")
 
         # Updating the shapes with the optimal positions
-        positions = overlap_problem._as_matrix(solution.x_optimal)
+        if isinstance(overlap_problem, CellShapes3DOverlap):
+            positions = overlap_problem.to_pose_matrix_6dof(solution.x_optimal)
+        else:
+            positions = overlap_problem._as_matrix(solution.x_optimal)
         if cfg.packing.periodicity:
             x_min, x_max = cell.domain.x_bounds
             y_min, y_max = cell.domain.y_bounds
@@ -255,14 +312,17 @@ def _generate_cell_2d_core(
             Ly = y_max - y_min
             positions[:, 0] = x_min + np.mod(positions[:, 0] - x_min, Lx)
             positions[:, 1] = y_min + np.mod(positions[:, 1] - y_min, Ly)
-            positions[:, 2] = np.mod(positions[:, 2], 2.0 * np.pi)
+            if is_3d:
+                z_min, z_max = cell.domain.z_bounds
+                Lz = z_max - z_min
+                positions[:, 2] = z_min + np.mod(positions[:, 2] - z_min, Lz)
+                positions[:, 3:6] = np.mod(positions[:, 3:6], 2.0 * np.pi)
+            else:
+                positions[:, 2] = np.mod(positions[:, 2], 2.0 * np.pi)
 
         cell.shapes.set_positions(positions)
 
-        if cfg.packing.periodicity:
-            final_cell = cell.make_periodic()
-        else:
-            final_cell = cell
+        final_cell = cell.make_periodic() if cfg.packing.periodicity else cell
 
         if export_files:
             final_arr = None
@@ -303,6 +363,9 @@ def _generate_cell_2d_core(
         if cancelled[0]:
             break
     return records
+
+
+_generate_cell_2d_core = _generate_cells_core
 
 
 def _prepare_run_config(
@@ -352,7 +415,7 @@ def generate_cell_2d_detailed(
     on_cell_complete: Callable[[CellGenerationRecord], None] | None = None,
 ) -> list[CellGenerationRecord]:
     """
-    Generate 2D unit cells and return full generation and solver records.
+    Generate 2D or 3D unit cells and return full generation and solver records.
 
     Parameters
     ----------
@@ -388,7 +451,7 @@ def generate_cell_2d_detailed(
     cfg = _prepare_run_config(
         config, custom_shapes=custom_shapes, log_level=log_level
     )
-    logger.info("Starting the cell 2D generation...")
+    logger.info(f"Starting {cfg.dimension}D cell generation...")
 
     core_kwargs: dict[str, Any] = {
         "export_files": export_files,
@@ -476,6 +539,42 @@ def generate_cell_2d(
         profile_sort=profile_sort,
     )
     return [(r.initial_cell, r.final_cell) for r in records]
+
+
+generate_cell_detailed = generate_cell_2d_detailed
+generate_cell_3d_detailed = generate_cell_2d_detailed
+
+
+def generate_cell_3d(
+    config: dict[str, Any] | str | Path,
+    *,
+    custom_shapes: Sequence[str | Path] | None = None,
+    log_level: str | None = None,
+    profile: bool = False,
+    profile_output: str | Path | None = None,
+    profile_lines: int = 25,
+    profile_sort: str = "cumulative",
+) -> Sequence[tuple[Cell, Cell]]:
+    """
+    Generate 3D unit cells from a dictionary or configuration file.
+
+    Supports spherical inclusions and extensible :class:`~shapeforge.shapes_3d.Shape3D`
+    subclasses inside cuboid 3D domains with 26-neighbor periodic wrapping and
+    5-DOF (default) or 6-DOF NM-SPG overlap minimization.
+    """
+    records = generate_cell_3d_detailed(
+        config,
+        custom_shapes=custom_shapes,
+        log_level=log_level,
+        profile=profile,
+        profile_output=profile_output,
+        profile_lines=profile_lines,
+        profile_sort=profile_sort,
+    )
+    return [(r.initial_cell, r.final_cell) for r in records]
+
+
+generate_cell = generate_cell_2d
 
 
 def build_parser() -> argparse.ArgumentParser:

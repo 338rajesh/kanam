@@ -3,8 +3,9 @@ Pure-Python Backend Helpers for the ShapeForge UI.
 ==================================================
 
 Provides framework-agnostic services for YAML configuration validation,
-in-memory custom shape registration, 2D cell preview/tiling rendering,
-convergence diagnostics plotting, cell inspection, and multi-format exports.
+in-memory custom shape registration, 2D and 3D (PyVista, including extruded 2D)
+preview/tiling rendering, convergence diagnostics plotting, cell inspection,
+and multi-format exports (including VTK/VTU/STL meshes).
 """
 
 from __future__ import annotations
@@ -28,13 +29,18 @@ from matplotlib.patches import Circle as MplCircle
 from ..cell import (
     Cell,
     CellDomain2D,
+    CellDomain3D,
+    Inclusions3D,
     get_shape_circles,
     initialise_shapes_2d,
+    initialise_shapes_3d,
 )
 from ..config import ShapeForgeConfig
 from ..main import CellGenerationRecord, generate_cell_2d_detailed
 from ..optim import OptimisationResult
+from ..plotter import CellPlotter3D
 from ..registry import ShapeRegistry
+from ..shapes_3d import Bounds3DCuboid
 
 MIME_TYPES: dict[str, str] = {
     "png": "image/png",
@@ -47,6 +53,9 @@ MIME_TYPES: dict[str, str] = {
     "pkl": "application/octet-stream",
     "pickle": "application/octet-stream",
     "npz": "application/octet-stream",
+    "vtk": "application/octet-stream",
+    "vtu": "application/octet-stream",
+    "stl": "application/octet-stream",
     "zip": "application/zip",
 }
 
@@ -137,7 +146,8 @@ def validate_yaml_text(
     custom_shape_filename : str or None, optional
         Filename for inline custom shape code (e.g. ``'cshape.py'``).
     custom_shape_code : str or None, optional
-        Python source defining custom :class:`gbox.Shape2D` subclasses.
+        Python source defining custom :class:`gbox.Shape2D` or
+        :class:`~shapeforge.shapes_3d.Shape3D` subclasses.
 
     Returns
     -------
@@ -161,21 +171,32 @@ def validate_yaml_text(
 
     total_vf = sum(s.volume_fraction for s in cfg.shapes)
     bounds = cfg.domain.bounds
+    dim = cfg.dimension
+    if dim == 3:
+        domain_str = (
+            f"[{bounds.x_min:g}, {bounds.x_max:g}] x "
+            f"[{bounds.y_min:g}, {bounds.y_max:g}] x "
+            f"[{bounds.z_min:g}, {bounds.z_max:g}]"
+        )
+    else:
+        domain_str = (
+            f"[{bounds.x_min:g}, {bounds.x_max:g}] x "
+            f"[{bounds.y_min:g}, {bounds.y_max:g}]"
+        )
     summary = {
         "title": cfg.metadata.title,
+        "dimension": dim,
         "num_cells": cfg.num_cells,
         "num_phases": len(cfg.shapes),
         "phase_names": [s.name for s in cfg.shapes],
         "total_vf": round(total_vf, 4),
         "periodicity": cfg.packing.periodicity,
         "init_method": cfg.solver.init_method,
-        "domain_str": (
-            f"[{bounds.x_min:g}, {bounds.x_max:g}] x [{bounds.y_min:g}, {bounds.y_max:g}]"
-        ),
+        "domain_str": domain_str,
     }
     pbc_tag = "Periodic" if cfg.packing.periodicity else "Non-periodic"
     msg = (
-        f"Valid config: {cfg.num_cells} cell(s), {len(cfg.shapes)} phase(s), "
+        f"Valid {dim}D config: {cfg.num_cells} cell(s), {len(cfg.shapes)} phase(s), "
         f"target VF={total_vf:.2f}, {pbc_tag}"
     )
     return ValidationResult(valid=True, message=msg, summary=summary)
@@ -187,7 +208,7 @@ def preview_initial_cells(
     custom_shape_code: str | None = None,
 ) -> list[Cell]:
     """
-    Initialize unrelaxed 2D unit cells cleanly in memory without running optimization.
+    Initialize unrelaxed 2D or 3D unit cells cleanly in memory without running optimization.
 
     Parameters
     ----------
@@ -212,29 +233,62 @@ def preview_initial_cells(
         )
 
     cells: list[Cell] = []
+    is_3d = cfg.dimension == 3
     for index in range(cfg.num_cells):
         rng_seed = cfg.metadata.rng_seed + index
         rng = np.random.default_rng(seed=rng_seed)
-        cell_domain = CellDomain2D(bounds=cfg.domain.bounds)
-        shapes = initialise_shapes_2d(
-            cell_domain,
-            cfg.shapes,
-            rng=rng,
-            init_method=cfg.solver.init_method,
-        )
-        if cfg.packing.adjust_bounds_to_exact_vf:
-            target_vf = sum(s.volume_fraction for s in cfg.shapes)
-            if target_vf > 0.0:
-                actual_area = shapes.area
-                required_domain_area = actual_area / target_vf
-                scale = np.sqrt(required_domain_area / cell_domain.area)
-                x_min, x_max = cell_domain.x_bounds
-                y_min, y_max = cell_domain.y_bounds
-                new_x_max = x_min + (x_max - x_min) * scale
-                new_y_max = y_min + (y_max - y_min) * scale
-                cell_domain = CellDomain2D(
-                    gb.Bounds2DRectangular(x_min, y_min, new_x_max, new_y_max)
-                )
+        if is_3d:
+            cell_domain: CellDomain2D | CellDomain3D = CellDomain3D(
+                bounds=cfg.domain.bounds
+            )
+            shapes: Any = initialise_shapes_3d(
+                cell_domain,
+                cfg.shapes,
+                rng=rng,
+                init_method=cfg.solver.init_method,
+            )
+            if cfg.packing.adjust_bounds_to_exact_vf:
+                target_vf = sum(s.volume_fraction for s in cfg.shapes)
+                if target_vf > 0.0:
+                    required_vol = shapes.volume / target_vf
+                    scale = float(np.cbrt(required_vol / cell_domain.volume))
+                    x_min, x_max = cell_domain.x_bounds
+                    y_min, y_max = cell_domain.y_bounds
+                    z_min, z_max = cell_domain.z_bounds
+                    cell_domain = CellDomain3D(
+                        Bounds3DCuboid(
+                            x_min,
+                            y_min,
+                            z_min,
+                            x_min + (x_max - x_min) * scale,
+                            y_min + (y_max - y_min) * scale,
+                            z_min + (z_max - z_min) * scale,
+                        )
+                    )
+        else:
+            cell_domain = CellDomain2D(bounds=cfg.domain.bounds)
+            shapes = initialise_shapes_2d(
+                cell_domain,
+                cfg.shapes,
+                rng=rng,
+                init_method=cfg.solver.init_method,
+            )
+            if cfg.packing.adjust_bounds_to_exact_vf:
+                target_vf = sum(s.volume_fraction for s in cfg.shapes)
+                if target_vf > 0.0:
+                    actual_area = shapes.area
+                    required_domain_area = actual_area / target_vf
+                    scale = float(np.sqrt(required_domain_area / cell_domain.area))
+                    x_min, x_max = cell_domain.x_bounds
+                    y_min, y_max = cell_domain.y_bounds
+                    cell_domain = CellDomain2D(
+                        gb.Bounds2DRectangular(
+                            x_min,
+                            y_min,
+                            x_min + (x_max - x_min) * scale,
+                            y_min + (y_max - y_min) * scale,
+                        )
+                    )
 
         cell = Cell(cell_domain, shapes)
         if cfg.packing.periodicity:
@@ -252,7 +306,7 @@ def run_generation_in_memory(
     on_cell_complete: Callable[[CellGenerationRecord], None] | None = None,
 ) -> list[CellGenerationRecord]:
     """
-    Execute full 2D cell generation and optimization in memory without writing files.
+    Execute full 2D or 3D cell generation and optimization in memory without writing files.
 
     Parameters
     ----------
@@ -538,6 +592,89 @@ def render_convergence_png_bytes(sol: OptimisationResult, dpi: int = 120) -> byt
     return buf.getvalue()
 
 
+def populate_3d_plotter(
+    plotter: Any,
+    cell: Cell,
+    *,
+    periodic_tile: bool = False,
+    show_domain_box: bool = True,
+    show_matrix: bool = True,
+    matrix_opacity: float = 1.0,
+    clip_to_bounds: bool = True,
+    slice_axis: str | None = None,
+    slice_position: float = 0.5,
+    slice_mode: str = "cutaway",
+    opacity: float = 1.0,
+    background: Any = 20,
+    foreground: Any = 235,
+    extrude_thickness: float | None = None,
+) -> None:
+    """
+    Populate a PyVista plotter with a 3D or extruded 2D cell for interactive Trame viewing.
+
+    Parameters
+    ----------
+    plotter : pyvista.Plotter
+        Target PyVista plotter instance bound to the UI viewport.
+    cell : Cell
+        3D unit cell, or 2D unit cell when ``extrude_thickness`` is provided.
+    periodic_tile : bool, optional
+        If True, replicates a 3D unit cell into a 2x2x2 grid or an extruded 2D
+        cell into a 2x2 grid (default: False).
+    show_domain_box : bool, optional
+        Whether to render the domain wireframe box (default: True).
+    show_matrix : bool, optional
+        Whether to render the translucent base matrix volume inside the bounding
+        box (default: True).
+    matrix_opacity : float, optional
+        Opacity of the base matrix volume in ``[0.05, 1.0]`` (default: 1.0).
+    clip_to_bounds : bool, optional
+        Whether to trim inclusions protruding outside the bounding box (default: True).
+    slice_axis : {'x', 'y', 'z'} or None, optional
+        Optional coordinate axis normal for planar slicing (default: None).
+    slice_position : float, optional
+        Normalized slice plane position in ``[0, 1]`` along ``slice_axis``
+        (default: 0.5).
+    slice_mode : {'cutaway', 'section'}, optional
+        Planar slicing mode (default: ``'cutaway'``).
+    opacity : float, optional
+        Inclusion mesh opacity in ``(0, 1]`` (default: 1.0).
+    background : Any, optional
+        Viewport background color (default: 20).
+    foreground : Any, optional
+        Primary inclusion color (default: 235).
+    extrude_thickness : float or None, optional
+        Optional extrusion thickness along ``+Z`` for 2D cells. When ``cell``
+        is 2D and this is ``None``, defaults to ``1.0``.
+    """
+    sp3d = CellPlotter3D(background=background, foreground=foreground)
+    thickness: float | None = None
+    bounds: Any = cell.domain.domain
+    if cell.dimension == 2:
+        thickness = float(extrude_thickness if extrude_thickness is not None else 1.0)
+        if thickness <= 0.0:
+            raise ValueError(f"Extrusion thickness must be > 0, got {thickness}.")
+        x_min, x_max = cell.domain.x_bounds
+        y_min, y_max = cell.domain.y_bounds
+        bounds = Bounds3DCuboid(x_min, y_min, 0.0, x_max, y_max, thickness)
+
+    sp3d.populate_plotter(
+        plotter,
+        list(cell.shapes),
+        bounds=bounds,
+        show_domain_box=show_domain_box,
+        show_matrix=show_matrix,
+        matrix_opacity=matrix_opacity,
+        clip_to_bounds=clip_to_bounds,
+        slice_axis=slice_axis,
+        slice_position=slice_position,
+        slice_mode=slice_mode,
+        opacity=opacity,
+        periodic_tile=periodic_tile,
+        extrude_thickness=thickness,
+    )
+
+
 def compute_cell_metrics(
     cell: Cell, record: CellGenerationRecord | None = None
 ) -> dict[str, Any]:
@@ -559,13 +696,26 @@ def compute_cell_metrics(
     counts = {cls.__name__: cnt for cls, cnt in cell.shapes.get_count().items()}
     x_min, x_max = cell.domain.x_bounds
     y_min, y_max = cell.domain.y_bounds
+    if cell.dimension == 3 and isinstance(cell.shapes, Inclusions3D):
+        z_min, z_max = cell.domain.z_bounds
+        bounds_str = (
+            f"[{x_min:g}, {x_max:g}] x [{y_min:g}, {y_max:g}] x [{z_min:g}, {z_max:g}]"
+        )
+        domain_measure = round(float(cell.domain.volume), 4)
+        realized_vf = round(float(cell.shapes.volume_fraction(cell.domain.volume)), 4)
+    else:
+        bounds_str = f"[{x_min:g}, {x_max:g}] x [{y_min:g}, {y_max:g}]"
+        domain_measure = round(float(cell.domain.area), 4)
+        realized_vf = round(float(cell.shapes.area_fraction(cell.domain.area)), 4)
+
     metrics: dict[str, Any] = {
-        "bounds": f"[{x_min:g}, {x_max:g}] x [{y_min:g}, {y_max:g}]",
-        "domain_area": round(float(cell.domain.area), 4),
+        "dimension": cell.dimension,
+        "bounds": bounds_str,
+        "domain_area": domain_measure,
         "total_inclusions": len(cell.shapes),
         "primary_inclusions": len(cell.primary_shapes),
         "periodic_copies": len(cell.periodic_shapes),
-        "realized_vf": round(float(cell.shapes.area_fraction(cell.domain.area)), 4),
+        "realized_vf": realized_vf,
         "phase_counts": counts,
         "bbox_overlaps": len(cell.shapes.get_bbox_overlap_pairs()),
     }
@@ -591,6 +741,13 @@ def export_cell_bytes(
     fmt: str,
     *,
     plot_kwargs: dict[str, Any] | None = None,
+    extrude_thickness: float | None = None,
+    show_matrix: bool = True,
+    matrix_opacity: float = 1.0,
+    clip_to_bounds: bool = True,
+    slice_axis: str | None = None,
+    slice_position: float = 0.5,
+    slice_mode: str = "cutaway",
 ) -> tuple[bytes, str]:
     """
     Serialize or render a Cell into downloadable bytes and a MIME type.
@@ -600,10 +757,26 @@ def export_cell_bytes(
     cell : Cell
         Cell to export.
     fmt : str
-        Target format (e.g. ``'png'``, ``'pdf'``, ``'jpg'``, ``'json'``, ``'yaml'``,
-        ``'pkl'``, ``'npz'``).
+        Target format (``'png'``, ``'jpg'``, ``'pdf'``, ``'json'``, ``'yaml'``,
+        ``'pkl'``, ``'npz'``, ``'vtk'``, ``'vtu'``, or ``'stl'``).
     plot_kwargs : dict, optional
         Plotting keyword arguments forwarded to :meth:`Cell.plot` for image formats.
+    extrude_thickness : float or None, optional
+        Extrusion thickness along ``+Z`` when exporting a 2D cell as a 3D mesh
+        (``.vtk``, ``.vtu``, ``.stl``) or extruded 3D preview.
+    show_matrix : bool, optional
+        Whether to render the translucent base matrix box in 3D image exports.
+    matrix_opacity : float, optional
+        Base matrix opacity in 3D image exports (default: 1.0).
+    clip_to_bounds : bool, optional
+        Whether to trim protruding inclusions to the domain box in 3D image and
+        mesh exports.
+    slice_axis : {'x', 'y', 'z'} or None, optional
+        Optional coordinate axis for planar slicing in 3D image exports.
+    slice_position : float, optional
+        Normalized slice plane position in ``[0, 1]`` (default: 0.5).
+    slice_mode : {'cutaway', 'section'}, optional
+        Planar slicing mode (default: ``'cutaway'``).
 
     Returns
     -------
@@ -620,7 +793,49 @@ def export_cell_bytes(
     with tempfile.TemporaryDirectory() as tmp:
         out_path = Path(tmp) / f"cell.{fmt_l}"
         if fmt_l in ("png", "jpg", "jpeg", "pdf"):
-            cell.plot(f_path=out_path, **p_kwargs)
+            if cell.dimension == 2 and extrude_thickness is not None:
+                x_min, x_max = cell.domain.x_bounds
+                y_min, y_max = cell.domain.y_bounds
+                bounds_3d = Bounds3DCuboid(
+                    x_min, y_min, 0.0, x_max, y_max, float(extrude_thickness)
+                )
+                CellPlotter3D(**p_kwargs).plot(
+                    list(cell.shapes),
+                    bounds=bounds_3d,
+                    path=out_path,
+                    extrude_thickness=float(extrude_thickness),
+                    show_matrix=show_matrix,
+                    matrix_opacity=matrix_opacity,
+                    clip_to_bounds=clip_to_bounds,
+                    slice_axis=slice_axis,
+                    slice_position=slice_position,
+                    slice_mode=slice_mode,
+                )
+            elif cell.dimension == 3:
+                CellPlotter3D(**p_kwargs).plot(
+                    list(cell.shapes),
+                    bounds=cell.domain.domain,
+                    path=out_path,
+                    show_matrix=show_matrix,
+                    matrix_opacity=matrix_opacity,
+                    clip_to_bounds=clip_to_bounds,
+                    slice_axis=slice_axis,
+                    slice_position=slice_position,
+                    slice_mode=slice_mode,
+                )
+            else:
+                cell.plot(f_path=out_path, **p_kwargs)
+        elif fmt_l in ("vtk", "vtu", "stl"):
+            CellPlotter3D().save_mesh(
+                cell,
+                out_path,
+                extrude_thickness=(
+                    float(extrude_thickness if extrude_thickness is not None else 1.0)
+                    if cell.dimension == 2
+                    else None
+                ),
+                clip_to_bounds=clip_to_bounds,
+            )
         else:
             cell.save(f_path=out_path, overwrite=True)
         return out_path.read_bytes(), mime

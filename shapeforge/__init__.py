@@ -2,43 +2,60 @@
 ShapeForge: Microstructure and Representative Volume Element (RVE) Generation.
 ==============================================================================
 
-ShapeForge is a high-performance Python package for generating 2D (and extensible
-to 3D) geometric domains packed with inclusions of arbitrary shapes, sizes, and
+ShapeForge is a high-performance Python package for generating 2D and 3D
+geometric domains packed with inclusions of arbitrary shapes, sizes, and
 orientations according to prescribed volume fractions and statistical distributions.
 
 Features
 --------
-- Flexible shape definitions: built-in circles and ellipses via ``gbox``, plus
-  arbitrary user-defined custom shapes via ``@register_shape``.
+- Flexible shape definitions: built-in 2D ``Circle`` / ``Ellipse`` (via ``gbox``),
+  3D ``Sphere`` (via :class:`~shapeforge.shapes_3d.Sphere`), and user-defined custom
+  2D/3D shapes via ``@register_shape``.
 - Advanced spatial initialisation: uniform, Latin Hypercube Sampling (LHS), and
   Sobol low-discrepancy sequences.
 - Robust overlap resolution: Non-monotone Spectral Projected Gradient (NM-SPG)
-  optimization with Barzilai-Borwein step lengths and $k$-d tree accelerated
-  contact potential calculations.
+  optimization with Barzilai-Borwein step lengths, $k$-d tree accelerated contact
+  potential calculations, and 5-DOF / 6-DOF 3D kinematics.
 - Strict periodic boundary conditions (PBC) with automatic boundary wrapping and
-  ghost shape generation.
-- Integrated visualization, profiling, and serialization (JSON, YAML, Pickle, NPZ).
+  2D (8-neighbor) / 3D (26-neighbor) ghost shape generation.
+- Integrated 2D (Matplotlib) and 3D (PyVista, including 2D-to-3D extrusion)
+  visualization, profiling, and serialization (JSON, YAML, Pickle, NPZ, VTK, VTU, STL).
 - Optional Trame + Vuetify 3 interactive web UI (``shapeforge[ui]`` / ``shapeforge-ui``)
-  for live YAML validation, asynchronous optimization, multi-cell inspection, and exports.
+  for live YAML validation, asynchronous 2D/3D optimization, interactive PyVista
+  rendering, 2D extrusion, multi-cell inspection, and exports.
 
 Exported Symbols
 ----------------
 Cell : class
-    Host microstructure cell containing domain bounds and inclusions.
+    Host microstructure cell containing 2D or 3D domain bounds and inclusions.
 CellDomain2D : class
     2D rectangular spatial bounding domain for unit cells.
+CellDomain3D : class
+    3D cuboid spatial bounding domain for unit cells.
+Bounds3DCuboid : class
+    3D axis-aligned cuboid bounds container.
+Shape3D : class
+    Abstract base class for 3D inclusion geometries.
+Sphere : class
+    3D spherical inclusion shape.
+generate_cell : function
+    Alias for :func:`generate_cell_2d` dispatching both 2D and 3D configs.
 generate_cell_2d : function
-    Primary programmatic API entry point to generate cells from a configuration.
+    Programmatic API entry point to generate 2D (or configured 3D) cells.
+generate_cell_3d : function
+    Programmatic API entry point for 3D unit cells.
 ShapeForgeConfig : class
     Validated data container for complete task configurations.
 CellPlotter : class
-    Visualization engine supporting built-in and custom polygon shapes.
+    2D Matplotlib visualization engine supporting native and custom shapes.
+CellPlotter3D : class
+    3D PyVista visualization and mesh export engine (including 2D extrusion).
 Profiler : class
     Context manager for performance profiling and hotspot analysis.
 profile_function : function
     Decorator for targeted function execution profiling.
 ShapeRegistry : class
-    Global registry for built-in and user-defined shape classes.
+    Global registry for built-in and user-defined 2D/3D shape classes.
 register_shape : function
     Decorator to register a custom shape class with ShapeForge.
 
@@ -46,27 +63,35 @@ Examples
 --------
 Programmatically generate a periodic unit cell:
 
->>> from shapeforge import generate_cell_2d
->>> cells = generate_cell_2d("config.yaml")
+>>> from shapeforge import generate_cell
+>>> cells = generate_cell("config.yaml")
 >>> initial_cell, final_cell = cells[0]
 >>> final_cell.plot("microstructure.png")
 """
 
-from .cell import Cell, CellDomain2D
+from .cell import Cell, CellDomain2D, CellDomain3D
 from .config import ShapeForgeConfig
-from .main import generate_cell_2d
-from .plotter import CellPlotter
+from .main import generate_cell, generate_cell_2d, generate_cell_3d
+from .plotter import CellPlotter, CellPlotter3D
 from .profiler import Profiler, profile_function
 from .registry import ShapeRegistry, register_shape
+from .shapes_3d import Bounds3DCuboid, Shape3D, Sphere
 
 __all__ = [
+    "Bounds3DCuboid",
     "Cell",
     "CellDomain2D",
+    "CellDomain3D",
     "CellPlotter",
+    "CellPlotter3D",
     "Profiler",
+    "Shape3D",
     "ShapeForgeConfig",
     "ShapeRegistry",
+    "Sphere",
+    "generate_cell",
     "generate_cell_2d",
+    "generate_cell_3d",
     "profile_function",
     "register_shape",
 ]

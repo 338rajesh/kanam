@@ -50,7 +50,7 @@ napoleon_preprocess_types = True
 autodoc_member_order = "bysource"
 autodoc_typehints = "description"
 autodoc_class_signature = "separated"
-autodoc_mock_imports = ["trame", "trame_vuetify"]
+autodoc_mock_imports = ["trame", "trame_vuetify", "trame_pyvista", "pyvista"]
 autodoc_default_options = {
     "members": True,
     "undoc-members": True,

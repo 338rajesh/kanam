@@ -38,7 +38,7 @@ Specifies the number of independent, statistically equivalent unit cells to gene
 :Type: ``list[string]``
 :Default: ``[]``
 
-List of paths to Python source files defining custom subclasses of ``gbox.Shape2D``. Paths can be absolute or relative to the directory containing the configuration file. Classes decorated with ``@register_shape`` or defining ``from_params`` will be loaded dynamically and made available under the ``shapes`` section.
+List of paths to Python source files defining custom subclasses of ``gbox.Shape2D`` or :class:`shapeforge.shapes_3d.Shape3D`. Paths can be absolute or relative to the directory containing the configuration file. Classes decorated with ``@register_shape`` or defining ``from_params`` will be loaded dynamically and made available under the ``shapes`` section.
 
 Example:
 
@@ -99,13 +99,13 @@ Defines the spatial boundary envelope in which the inclusions will reside.
    * - ``shape``
      - ``string``
      - Required
-     - Domain boundary geometry. Currently ``'rectangle'`` is supported for 2D.
+     - Domain boundary geometry: ``'rectangle'`` for 2D, ``'cuboid'`` (or ``'box'``) for 3D.
    * - ``bounds``
      - ``mapping``
      - Required
-     - Bounding box limits: ``x_min``, ``y_min``, ``x_max``, ``y_max``.
+     - Bounding box limits: ``x_min``, ``y_min``, ``x_max``, ``y_max`` for 2D, or additionally ``z_min``, ``z_max`` for 3D.
 
-Example:
+Example (2D):
 
 .. code-block:: yaml
 
@@ -116,6 +116,20 @@ Example:
        y_min: 0.0
        x_max: 30.0
        y_max: 30.0
+
+Example (3D):
+
+.. code-block:: yaml
+
+   domain:
+     shape: cuboid
+     bounds:
+       x_min: 0.0
+       y_min: 0.0
+       z_min: 0.0
+       x_max: 15.0
+       y_max: 15.0
+       z_max: 15.0
 
 Section: ``shapes``
 ===================
@@ -135,7 +149,7 @@ Each entry in ``shapes`` contains:
    * - ``name``
      - ``string``
      - Required
-     - Name of the shape class (case-insensitive). Built-in: ``'Circle'``, ``'Ellipse'``. Custom shapes registered via ``custom_shapes`` are also referenced here.
+     - Name of the shape class (case-insensitive). Built-in: ``'Circle'``, ``'Ellipse'`` (2D), and ``'Sphere'`` (3D). Custom shapes registered via ``custom_shapes`` are also referenced here.
    * - ``volume_fraction``
      - ``float``
      - Required
@@ -153,25 +167,29 @@ Values inside ``params`` can be specified as either:
 1. **Constant Floats**: A single numerical value.
    Example: ``radius: 1.5``
 2. **Distribution Signatures**: A continuous distribution name and parameters adhering to the format ``"<dist_name>(<loc>, <scale>)"``.
-   Any continuous distribution from ``scipy.stats`` is supported:
+   Any continuous distribution from ``scipy.stats`` is supported (``scale`` must be $\ge 0$; ``scale = 0.0`` yields deterministic constant values equal to ``loc``):
 
-   * ``uniform(loc, scale)``: Uniform random variate in $[loc, loc + scale]$.
-   * ``norm(loc, scale)``: Gaussian normal distribution with mean $loc$ and standard deviation $scale$.
+   * ``uniform(loc, scale)``: Uniform random variate in $[loc, loc + scale]$ (or constant ``loc`` when ``scale=0.0``).
+   * ``norm(loc, scale)``: Gaussian normal distribution with mean $loc$ and standard deviation $scale$ (or constant ``loc`` when ``scale=0.0``).
    * ``lognorm(loc, scale)``: Lognormal distribution.
 
 Built-in Shape Parameters
 -------------------------
 
-Circle
-~~~~~~
+Circle (2D)
+~~~~~~~~~~~
 * ``radius`` (or ``r``): Radius of the circular inclusion.
 
-Ellipse
-~~~~~~~
+Ellipse (2D)
+~~~~~~~~~~~~
 * ``semi_major_length`` (or ``a``): Semi-major axis length.
 * ``semi_minor_length`` (or ``b``): Semi-minor axis length.
 * Alternatively, supply ``semi_major_length`` and ``aspect_ratio`` (ratio $a/b$).
 * ``major_axis_angle`` (or ``orientation``, ``angle``, ``theta``): Orientation angle in radians. If omitted, defaults to ``uniform(0.0, 6.2831853)`` ($[0, 2\pi)$).
+
+Sphere (3D)
+~~~~~~~~~~~
+* ``radius`` (or ``r``): Radius of the spherical inclusion.
 
 Example:
 
@@ -283,6 +301,10 @@ Optimiser Hyperparameters
      - ``float``
      - ``1e-6``
      - Target objective function value tolerance. Terminates successfully as soon as overlap potential $f_k \le f_{\text{tol}}$. If gradient norm reaches $\epsilon$ with $f > f_{\text{tol}}$, reports stagnation failure.
+   * - ``dof_mode``
+     - ``string``
+     - ``'5dof'``
+     - 3D rotational parameterization: ``'5dof'`` (Nakka et al. spherical angles for spheres and axisymmetric inclusions) or ``'6dof'`` (full Euler XYZ rigid-body rotation for non-axisymmetric shapes).
 
 Example:
 
@@ -321,7 +343,7 @@ Controls export file formats, output directory, and image rendering properties.
    * - ``formats``
      - ``list[string]``
      - Required
-     - List of file formats to save. Allowed: ``png``, ``jpg``, ``jpeg``, ``pdf``, ``json``, ``yaml``, ``pkl``, ``npz``.
+     - List of file formats to save. Allowed: ``png``, ``jpg``, ``jpeg``, ``pdf``, ``json``, ``yaml``, ``yml``, ``pkl``, ``pickle``, ``npz``, and (for 3D cells) ``vtk``, ``vtu``, ``stl``.
    * - ``background``
      - ``integer``
      - Required

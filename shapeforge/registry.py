@@ -17,35 +17,30 @@ from typing import Any
 
 import gbox as gb
 
+from .shapes_3d import SHAPES_3D_MAPPING, Shape3D
+
 
 class ShapeRegistry:
     """
-    Central registry for 2D inclusion shape types supported by ShapeForge.
+    Central registry for 2D and 3D inclusion shape types supported by ShapeForge.
 
-    Starts pre-populated with built-in ``gbox`` shapes (``'circle'``, ``'ellipse'``).
-    Users can register custom subclasses of :class:`gbox.Shape2D` via code:
-
-    >>> ShapeRegistry.register("capsule", Capsule)
-
-    via decorator:
-
-    >>> @register_shape("capsule")
-    ... class Capsule(gb.Shape2D):
-    ...     pass
-
-    or dynamically from external Python files:
-
-    >>> ShapeRegistry.load_file("my_shapes.py")
+    Starts pre-populated with built-in 2D ``gbox`` shapes (``'circle'``,
+    ``'ellipse'``) and built-in 3D shapes (``'sphere'``). Users can register
+    custom subclasses of :class:`gbox.Shape2D` or :class:`~shapeforge.shapes_3d.Shape3D`
+    via code, decorator, or external Python files.
 
     Attributes
     ----------
     _shapes_2d : dict[str, type[gb.Shape2D]]
-        Internal mapping of normalized shape names to class objects.
+        Internal mapping of normalized 2D shape names to class objects.
+    _shapes_3d : dict[str, type[Shape3D]]
+        Internal mapping of normalized 3D shape names to class objects.
     _initialized : bool
         Flag indicating whether defaults have been loaded.
     """
 
     _shapes_2d: dict[str, type[gb.Shape2D]] = {}
+    _shapes_3d: dict[str, type[Shape3D]] = {}
     _initialized: bool = False
 
     @classmethod
@@ -57,22 +52,23 @@ class ShapeRegistry:
     @classmethod
     def reset(cls) -> None:
         """
-        Reset the registry back to default built-in ``gbox`` shapes.
+        Reset the registry back to default built-in 2D and 3D shapes.
 
         Clears any dynamically added custom shapes and restores standard
-        built-in shape mappings (``'circle'``, ``'ellipse'``).
+        built-in mappings (``'circle'``, ``'ellipse'``, ``'sphere'``).
         """
         cls._shapes_2d = dict(gb.shapes.SHAPES_2D_MAPPING)
+        cls._shapes_3d = dict(SHAPES_3D_MAPPING)
         cls._initialized = True
 
     @classmethod
     def register(
         cls,
-        name: str | type[gb.Shape2D] | None = None,
-        shape_cls: type[gb.Shape2D] | None = None,
-    ) -> Callable[[type[gb.Shape2D]], type[gb.Shape2D]] | type[gb.Shape2D]:
+        name: str | type[gb.Shape2D] | type[Shape3D] | None = None,
+        shape_cls: type[gb.Shape2D] | type[Shape3D] | None = None,
+    ) -> Callable[[Any], Any] | type[gb.Shape2D] | type[Shape3D]:
         """
-        Register a :class:`gbox.Shape2D` subclass in the registry.
+        Register a :class:`gbox.Shape2D` or :class:`~shapeforge.shapes_3d.Shape3D` subclass.
 
         Can be called as a direct function:
         ``ShapeRegistry.register('my_shape', MyShape)``
@@ -81,48 +77,39 @@ class ShapeRegistry:
 
         Parameters
         ----------
-        name : str or type[gb.Shape2D] or None, optional
+        name : str or type or None, optional
             Identifier string for the shape (case-insensitive). If omitted when
             used as a decorator, defaults to the lowercase class name.
-        shape_cls : type[gb.Shape2D], optional
-            The :class:`gbox.Shape2D` subclass to register.
+        shape_cls : type, optional
+            The ``Shape2D`` or ``Shape3D`` subclass to register.
 
         Returns
         -------
-        Callable or type[gb.Shape2D]
+        Callable or type
             The registered class or a decorator function returning the class.
 
         Raises
         ------
         TypeError
-            If ``shape_cls`` is not a subclass of :class:`gbox.Shape2D`.
+            If ``shape_cls`` is neither a subclass of :class:`gbox.Shape2D` nor
+            :class:`~shapeforge.shapes_3d.Shape3D`.
         ValueError
             If the shape class does not implement a callable ``from_params`` method
             or if the name is an empty string.
-
-        Examples
-        --------
-        >>> from shapeforge.registry import ShapeRegistry
-        >>> @ShapeRegistry.register("custom_disk")
-        ... class CustomDisk(gb.Circle):
-        ...     @classmethod
-        ...     def from_params(cls, **params):
-        ...         return cls(radius=params.get("r", 1.0))
-        >>> ShapeRegistry.has("custom_disk")
-        True
         """
         cls._ensure_initialized()
 
-        def _do_register(
-            name_str: str, s_cls: type[gb.Shape2D]
-        ) -> type[gb.Shape2D]:
-            if not isinstance(s_cls, type) or not issubclass(s_cls, gb.Shape2D):
+        def _do_register(name_str: str, s_cls: Any) -> Any:
+            is_2d = isinstance(s_cls, type) and issubclass(s_cls, gb.Shape2D)
+            is_3d = isinstance(s_cls, type) and issubclass(s_cls, Shape3D)
+            if not (is_2d or is_3d):
                 raise TypeError(
-                    f"Class '{s_cls}' must be a subclass of gbox.Shape2D"
+                    f"Class '{s_cls}' must be a subclass of gbox.Shape2D or Shape3D"
                 )
+            base_fp = gb.Shape2D.from_params if is_2d else Shape3D.from_params
             if (
                 not hasattr(s_cls, "from_params")
-                or s_cls.from_params is gb.Shape2D.from_params
+                or s_cls.from_params is base_fp
                 or not callable(s_cls.from_params)
             ):
                 raise ValueError(
@@ -131,25 +118,28 @@ class ShapeRegistry:
             key = name_str.strip().lower()
             if not key:
                 raise ValueError("Shape name cannot be empty")
-            cls._shapes_2d[key] = s_cls
+            if is_2d:
+                cls._shapes_2d[key] = s_cls
+            else:
+                cls._shapes_3d[key] = s_cls
             return s_cls
 
         if shape_cls is not None:
             actual_name = str(name) if name is not None else shape_cls.__name__.lower()
             return _do_register(actual_name, shape_cls)
 
-        def decorator(s_cls: type[gb.Shape2D]) -> type[gb.Shape2D]:
+        def decorator(s_cls: Any) -> Any:
             actual_name = str(name) if name is not None else s_cls.__name__.lower()
             return _do_register(actual_name, s_cls)
 
-        if isinstance(name, type) and issubclass(name, gb.Shape2D):
+        if isinstance(name, type) and issubclass(name, (gb.Shape2D, Shape3D)):
             s_cls = name
             return _do_register(s_cls.__name__.lower(), s_cls)
 
         return decorator
 
     @classmethod
-    def get(cls, name: str) -> type[gb.Shape2D]:
+    def get(cls, name: str, *, dim: int | None = None) -> type[Any]:
         """
         Retrieve a registered shape class by name (case-insensitive).
 
@@ -157,28 +147,43 @@ class ShapeRegistry:
         ----------
         name : str
             Shape identifier.
+        dim : {2, 3} or None, optional
+            Optional spatial dimension filter. If None, checks 2D then 3D.
 
         Returns
         -------
-        type[gb.Shape2D]
-            Class object associated with the identifier.
+        type
+            Registered shape class.
 
         Raises
         ------
         KeyError
-            If ``name`` is not registered.
+            If ``name`` is not registered (for the requested dimension).
         """
         cls._ensure_initialized()
         key = name.strip().lower()
-        if key not in cls._shapes_2d:
-            avail = cls.available_shapes()
+        if dim == 2:
+            if key in cls._shapes_2d:
+                return cls._shapes_2d[key]
             raise KeyError(
-                f"Unknown shape '{name}'. Available shapes: {avail}"
+                f"Unknown 2D shape '{name}'. Available 2D shapes: {cls.available_shapes(dim=2)}"
             )
-        return cls._shapes_2d[key]
+        if dim == 3:
+            if key in cls._shapes_3d:
+                return cls._shapes_3d[key]
+            raise KeyError(
+                f"Unknown 3D shape '{name}'. Available 3D shapes: {cls.available_shapes(dim=3)}"
+            )
+        if key in cls._shapes_2d:
+            return cls._shapes_2d[key]
+        if key in cls._shapes_3d:
+            return cls._shapes_3d[key]
+        raise KeyError(
+            f"Unknown shape '{name}'. Available shapes: {cls.available_shapes()}"
+        )
 
     @classmethod
-    def has(cls, name: str) -> bool:
+    def has(cls, name: str, *, dim: int | None = None) -> bool:
         """
         Check whether a shape name is registered (case-insensitive).
 
@@ -186,6 +191,8 @@ class ShapeRegistry:
         ----------
         name : str
             Shape identifier to check.
+        dim : {2, 3} or None, optional
+            Optional spatial dimension filter.
 
         Returns
         -------
@@ -193,12 +200,22 @@ class ShapeRegistry:
             True if registered, False otherwise.
         """
         cls._ensure_initialized()
-        return name.strip().lower() in cls._shapes_2d
+        key = name.strip().lower()
+        if dim == 2:
+            return key in cls._shapes_2d
+        if dim == 3:
+            return key in cls._shapes_3d
+        return key in cls._shapes_2d or key in cls._shapes_3d
 
     @classmethod
-    def available_shapes(cls) -> list[str]:
+    def available_shapes(cls, *, dim: int | None = None) -> list[str]:
         """
         Return a sorted list of all currently available shape names.
+
+        Parameters
+        ----------
+        dim : {2, 3} or None, optional
+            Optional dimension filter (default: None returns both 2D and 3D shapes).
 
         Returns
         -------
@@ -206,7 +223,11 @@ class ShapeRegistry:
             Sorted list of registered shape identifiers.
         """
         cls._ensure_initialized()
-        return sorted(cls._shapes_2d.keys())
+        if dim == 2:
+            return sorted(cls._shapes_2d.keys())
+        if dim == 3:
+            return sorted(cls._shapes_3d.keys())
+        return sorted(set(cls._shapes_2d.keys()) | set(cls._shapes_3d.keys()))
 
     @classmethod
     def load_file(cls, path: str | Path) -> list[str]:
@@ -259,16 +280,17 @@ class ShapeRegistry:
             obj = getattr(mod, attr_name)
             if (
                 isinstance(obj, type)
-                and issubclass(obj, gb.Shape2D)
-                and obj is not gb.Shape2D
+                and issubclass(obj, (gb.Shape2D, Shape3D))
+                and obj not in (gb.Shape2D, Shape3D)
                 and getattr(obj, "__module__", None) == module_name
             ):
                 shape_name = obj.__name__.lower()
-                # If not registered via decorator during import, auto-register
-                if not any(v is obj for v in cls._shapes_2d.values()):
+                target_map = (
+                    cls._shapes_2d if issubclass(obj, gb.Shape2D) else cls._shapes_3d
+                )
+                if not any(v is obj for v in target_map.values()):
                     cls.register(shape_name, obj)
-                # Collect all registry keys pointing to this class
-                for k, v in cls._shapes_2d.items():
+                for k, v in target_map.items():
                     if v is obj and k not in registered_names:
                         registered_names.append(k)
 

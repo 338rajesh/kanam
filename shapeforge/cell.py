@@ -24,6 +24,17 @@ import numpy as np
 import yaml
 from scipy import stats
 
+from .cell_3d import (
+    CellDomain3D,
+    Inclusion3DSampler,
+    Inclusions3D,
+    PositionSampler3D,
+    generate_periodic_copies_3d,
+    get_shape_spheres,
+    initialise_shapes_3d,
+    shape_intersects_bounds_3d,
+    sphere_intersects_box,
+)
 from .config import ShapeConfig
 from .plotter import CellPlotter
 from .registry import ShapeRegistry
@@ -67,7 +78,10 @@ def _shape_to_dict(shape: gb.Shape2D) -> dict[str, Any]:
             "semi_major_length": float(shape.semi_major_length),
             "semi_minor_length": float(shape.semi_minor_length),
             "centre": [float(c) for c in shape.centre],
-            "major_axis_angle": [float(shape.position.orientation.radians), "rad"],
+            "major_axis_angle": [
+                float(shape.position.orientation.radians),
+                "rad",
+            ],
         }
     else:
         d_inner = shape.to_dict()
@@ -128,7 +142,11 @@ def _shape_from_dict(d: dict[str, Any]) -> gb.Shape2D:
             cls = ShapeRegistry.get(shape_name)
         else:
             raise ValueError(f"Unknown shape type '{shape_name}'")
-        d_copy = {k: v for k, v in d.items() if k not in ("shape", "is_periodic_copy")}
+        d_copy = {
+            k: v
+            for k, v in d.items()
+            if k not in ("shape", "is_periodic_copy")
+        }
         s = cls.from_dict(d_copy)
     if is_periodic:
         s.is_periodic_copy = True
@@ -210,7 +228,9 @@ class CellDomain2D(CellDomain):
     ) -> None:
         if isinstance(bounds, Mapping):
             bounds = gb.Bounds2DRectangular.from_mapping(bounds)
-        elif isinstance(bounds, Sequence) and not isinstance(bounds, gb.Bounds):
+        elif isinstance(bounds, Sequence) and not isinstance(
+            bounds, gb.Bounds
+        ):
             bounds = gb.Bounds2DRectangular.from_sequence(bounds)
         super().__init__(bounds)
 
@@ -362,7 +382,11 @@ def get_shape_circles(shape: gb.Shape2D) -> list[tuple[float, float, float]]:
     """
     if type(shape) is gb.Circle:
         return [
-            (float(shape.position.x), float(shape.position.y), float(shape.radius))
+            (
+                float(shape.position.x),
+                float(shape.position.y),
+                float(shape.radius),
+            )
         ]
 
     pos = shape.position
@@ -506,7 +530,6 @@ class Inclusions(Collection[gb.Shape2D]):
         np.ndarray
             Matrix of shape ``(N, 3)`` or flattened 1D array.
         """
-        pass
 
     def set_positions(self, x_new: np.ndarray) -> None:
         """
@@ -733,7 +756,9 @@ class Inclusions2D(Inclusions):
             pos = shape.position
             wrapped_x = x_min + ((pos.x - x_min) % Lx)
             wrapped_y = y_min + ((pos.y - y_min) % Ly)
-            if not np.isclose(wrapped_x, pos.x) or not np.isclose(wrapped_y, pos.y):
+            if not np.isclose(wrapped_x, pos.x) or not np.isclose(
+                wrapped_y, pos.y
+            ):
                 s_wrapped = shape.clone()
                 s_wrapped.position = gb.shapes_2d.Shape2DPose(
                     float(wrapped_x),
@@ -1043,7 +1068,9 @@ class Inclusion2DSampler:
         )
 
 
-def _normalize_shape_size_params(shape_name: str, params: dict[str, Any]) -> dict[str, Any]:
+def _normalize_shape_size_params(
+    shape_name: str, params: dict[str, Any]
+) -> dict[str, Any]:
     """
     Normalize shape size parameter keys and alias variants.
 
@@ -1149,7 +1176,9 @@ def initialise_shapes_2d(
     y_min, y_max = cell_domain.y_bounds
 
     qmc_sampler = None
-    method_lower = init_method.lower() if isinstance(init_method, str) else "uniform"
+    method_lower = (
+        init_method.lower() if isinstance(init_method, str) else "uniform"
+    )
     if method_lower in ("lhs", "latin_hypercube"):
         qmc_sampler = stats.qmc.LatinHypercube(d=2, seed=rng)
     elif method_lower in ("sobol", "sobol_sequence"):
@@ -1280,52 +1309,74 @@ class Cell:
         self._opt_problem = None
 
     @property
-    def domain(self) -> CellDomain2D:
+    def dimension(self) -> int:
         """
-        The 2D spatial domain of the cell.
+        Spatial dimension of the cell (``2`` or ``3``).
 
         Returns
         -------
-        CellDomain2D
+        int
+            ``3`` if domain is :class:`CellDomain3D`, otherwise ``2``.
+        """
+        return 3 if isinstance(self._domain, CellDomain3D) else 2
+
+    @property
+    def domain(self) -> CellDomain2D | CellDomain3D:
+        """
+        The spatial domain of the cell (2D rectangular or 3D cuboid).
+
+        Returns
+        -------
+        CellDomain2D or CellDomain3D
             Bounding domain.
         """
         return self._domain
 
     @property
-    def shapes(self) -> Inclusions2D:
+    def shapes(self) -> Inclusions2D | Inclusions3D:
         """
         Collection of all inclusions within the cell (primary and periodic copies).
 
         Returns
         -------
-        Inclusions2D
+        Inclusions2D or Inclusions3D
             Inclusion collection.
         """
         return self._shapes
 
     @property
-    def primary_shapes(self) -> Inclusions2D:
+    def primary_shapes(self) -> Inclusions2D | Inclusions3D:
         """
         Collection containing only primary inclusions (excluding periodic ghost copies).
 
         Returns
         -------
-        Inclusions2D
+        Inclusions2D or Inclusions3D
             Primary inclusion collection.
         """
-        return Inclusions2D(self._shapes.primary_inclusions)
+        cls = (
+            Inclusions3D
+            if isinstance(self._shapes, Inclusions3D)
+            else Inclusions2D
+        )
+        return cls(self._shapes.primary_inclusions)
 
     @property
-    def periodic_shapes(self) -> Inclusions2D:
+    def periodic_shapes(self) -> Inclusions2D | Inclusions3D:
         """
         Collection containing only periodic copy inclusions.
 
         Returns
         -------
-        Inclusions2D
+        Inclusions2D or Inclusions3D
             Periodic copy inclusion collection.
         """
-        return Inclusions2D(self._shapes.periodic_copies)
+        cls = (
+            Inclusions3D
+            if isinstance(self._shapes, Inclusions3D)
+            else Inclusions2D
+        )
+        return cls(self._shapes.periodic_copies)
 
     def make_periodic(self) -> Self:
         """
@@ -1371,6 +1422,12 @@ class Cell:
             reject_extra_keys=True,
             name=f"{cls.__name__}.from_dict.d",
         )
+        bounds_map = d["domain"].get("bounds", {})
+        if isinstance(bounds_map, Mapping) and "z_min" in bounds_map:
+            return cls(
+                CellDomain3D.from_dict(d["domain"]),
+                Inclusions3D.from_dict(d["shapes"]),
+            )
         return cls(
             CellDomain2D.from_dict(d["domain"]),
             Inclusions2D.from_dict(d["shapes"]),
@@ -1390,12 +1447,20 @@ class Cell:
             "shapes": self._shapes.to_dict(),
         }
 
-    def save(self, f_path: Path | str, *, overwrite: bool = False) -> Path:
+    def save(
+        self,
+        f_path: Path | str,
+        *,
+        overwrite: bool = False,
+        extrude_thickness: float | None = None,
+    ) -> Path:
         """
-        Save the cell configuration to disk.
+        Save the cell configuration or 3D mesh to disk.
 
         Supported file extensions: ``.json``, ``.yaml``, ``.yml``, ``.pkl``,
-        ``.pickle``, and ``.npz``.
+        ``.pickle``, ``.npz``, ``.vtk``, ``.vtu``, and ``.stl``.
+        Mesh formats (``.vtk``, ``.vtu``, ``.stl``) support 3D cells directly,
+        or 2D cells when ``extrude_thickness`` is provided.
 
         Parameters
         ----------
@@ -1403,6 +1468,9 @@ class Cell:
             Destination file path.
         overwrite : bool, optional
             Whether to overwrite an existing file (default: False).
+        extrude_thickness : float or None, optional
+            Extrusion thickness along ``+Z`` when exporting a 2D cell to a 3D
+            mesh format (``.vtk``, ``.vtu``, ``.stl``).
 
         Returns
         -------
@@ -1414,15 +1482,42 @@ class Cell:
         FileExistsError
             If ``overwrite=False`` and destination file already exists.
         ValueError
-            If extension is unsupported.
+            If extension is unsupported or mesh export is requested for a 2D
+            cell without ``extrude_thickness``.
         """
+        allowed_exts = [
+            ".json",
+            ".yaml",
+            ".yml",
+            ".pkl",
+            ".pickle",
+            ".npz",
+            ".vtk",
+            ".vtu",
+            ".stl",
+        ]
         f_path = Validator.file_path(
             f_path,
             must_exist=None if overwrite else False,
-            extensions=[".json", ".yaml", ".yml", ".pkl", ".pickle", ".npz"],
+            extensions=allowed_exts,
         )
         ext = f_path.suffix.lower()
-        if ext == ".json":
+        if ext in (".vtk", ".vtu", ".stl"):
+            if self.dimension != 3 and extrude_thickness is None:
+                raise ValueError(
+                    f"Mesh export format '{ext}' is only supported for 3D cells "
+                    "unless extrude_thickness is provided."
+                )
+            from .plotter import CellPlotter3D
+
+            CellPlotter3D().save_mesh(
+                self,
+                f_path,
+                extrude_thickness=(
+                    extrude_thickness if self.dimension == 2 else None
+                ),
+            )
+        elif ext == ".json":
             with open(f_path, "w") as f:
                 json.dump(self.to_dict(), f, indent=4)
         elif ext in (".yaml", ".yml"):
@@ -1434,12 +1529,26 @@ class Cell:
         elif ext == ".npz":
             positions = self.shapes.get_positions()
             bounds_dict = self.domain.to_dict()["bounds"]
-            bounds_arr = np.array([
-                bounds_dict["x_min"],
-                bounds_dict["y_min"],
-                bounds_dict["x_max"],
-                bounds_dict["y_max"],
-            ])
+            if self.dimension == 3:
+                bounds_arr = np.array(
+                    [
+                        bounds_dict["x_min"],
+                        bounds_dict["y_min"],
+                        bounds_dict["z_min"],
+                        bounds_dict["x_max"],
+                        bounds_dict["y_max"],
+                        bounds_dict["z_max"],
+                    ]
+                )
+            else:
+                bounds_arr = np.array(
+                    [
+                        bounds_dict["x_min"],
+                        bounds_dict["y_min"],
+                        bounds_dict["x_max"],
+                        bounds_dict["y_max"],
+                    ]
+                )
             np.savez(
                 f_path,
                 positions=positions,
@@ -1503,7 +1612,9 @@ class Cell:
         else:
             raise ValueError(f"Unsupported file format: {ext}")
 
-    def plot(self, f_path: str | Path | None = None, **kwargs: Any) -> np.ndarray:
+    def plot(
+        self, f_path: str | Path | None = None, **kwargs: Any
+    ) -> np.ndarray:
         """
         Render the cell into an image plot and return the rasterized pixel array.
 
@@ -1521,6 +1632,15 @@ class Cell:
         np.ndarray
             Rendered RGB image array of shape ``(height, width, 3)``.
         """
+        if self.dimension == 3:
+            from .plotter import CellPlotter3D
+
+            sp3d = CellPlotter3D(**kwargs)
+            return sp3d.plot(
+                shapes=list(self.shapes),
+                bounds=self.domain.domain,
+                path=f_path,
+            )
         sp = CellPlotter(**kwargs)
         return sp.plot(
             shapes=[i for i in self.shapes],

@@ -4,7 +4,7 @@
 Visualization & Plotting
 ========================
 
-Matplotlib-based plotting engine supporting both native gbox inclusions and custom user-defined shapes.
+2D Matplotlib (:class:`CellPlotter`) and 3D PyVista (:class:`CellPlotter3D`) rendering engines, supporting native shapes, custom inclusions, 2D-to-3D extrusion, and VTK/VTU/STL mesh export.
 
 .. currentmodule:: shapeforge.plotter
 

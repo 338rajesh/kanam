@@ -231,3 +231,308 @@ def test_trame_app_end_to_end():
     assert app.state.has_inspector_cell is True
     assert app.state.inspector_image_url.startswith("data:image/png;base64,")
     assert len(app.export_inspector_cell("png")) > 0
+
+
+def test_2d_to_3d_extrusion_backend_and_app(tmp_path):
+    pv = pytest.importorskip("pyvista")
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from shapeforge.plotter import CellPlotter3D
+    from shapeforge.ui.app import create_app
+    from shapeforge.ui.backend import populate_3d_plotter
+
+    # Generate a 2D periodic multiphase cell (Circles + Ellipses)
+    preset = PRESETS["periodic_multiphase"]
+    records = run_generation_in_memory(preset.yaml_text)
+    cell_2d = records[0].final_cell
+
+    # CellPlotter3D off-screen plot and mesh export with extrusion
+    sp3d = CellPlotter3D(size=(128, 128), background=20, foreground=235)
+    img = sp3d.plot(
+        list(cell_2d.shapes),
+        bounds=cell_2d.domain.domain,
+        extrude_thickness=3.5,
+    )
+    assert img.shape == (128, 128, 3)
+
+    stl_path = tmp_path / "extruded.stl"
+    cell_2d.save(stl_path, overwrite=True, extrude_thickness=3.5)
+    mesh = pv.read(stl_path)
+    assert mesh.n_points > 0
+    assert np.isclose(mesh.bounds[4], 0.0, atol=1e-4)
+    assert np.isclose(mesh.bounds[5], 3.5, atol=1e-4)
+
+    with pytest.raises(ValueError, match="extrude_thickness"):
+        cell_2d.save(tmp_path / "missing_thickness.stl", overwrite=True)
+
+    # Backend populate_3d_plotter and export_cell_bytes
+    pl = pv.Plotter(off_screen=True)
+    try:
+        populate_3d_plotter(
+            pl, cell_2d, periodic_tile=True, extrude_thickness=2.25
+        )
+        assert len(pl.actors) > 0
+    finally:
+        pl.close()
+
+    stl_bytes, _ = export_cell_bytes(cell_2d, "stl", extrude_thickness=2.25)
+    assert len(stl_bytes) > 0
+
+    # Trame app 2D -> 3D extrusion switching in Generate Studio & Cell Inspector
+    server = get_server(name="test_extrude_ui", client_type="vue3")
+    app = create_app(server=server)
+    assert "Extrude 3D" in app.ui.html
+    assert "Thickness (Z)" in app.ui.html
+
+    app.load_preset("periodic_multiphase", go_to_studio=True)
+    app.preview_initial()
+    assert app.state.dimension_mode == "2D"
+    assert app.state.studio_is_extruded_2d is False
+
+    app.state.studio_extrude_thickness = 4.0
+    app.state.dimension_mode = "3D"
+    app._on_dimension_mode_changed()
+    assert app.state.studio_is_extruded_2d is True
+    assert app.state.has_studio_3d is True
+    studio_stl = app.export_studio_cell(0, "stl")
+    assert len(studio_stl) > 0
+
+    # Inspector upload + extrusion toggle
+    json_bytes, _ = export_cell_bytes(cell_2d, "json")
+    app.state.dimension_mode = "2D"
+    app._on_inspector_cell_uploaded({"name": "cell_2d.json", "content": json_bytes})
+    assert app.state.inspector_is_extruded_2d is False
+
+    app.state.inspector_extrude_thickness = 2.5
+    app.state.dimension_mode = "3D"
+    app._on_dimension_mode_changed()
+    assert app.state.inspector_is_extruded_2d is True
+    assert len(app.export_inspector_cell("stl")) > 0
+
+
+def test_ui_uploads_3d_exports_cancel_and_error_guards():
+    pytest.importorskip("pyvista")
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from shapeforge.ui.app import create_app
+
+    server = get_server(name="test_ui_robustness", client_type="vue3")
+    app = create_app(server=server)
+
+    # YAML upload & invalid YAML upload handling
+    app._on_yaml_uploaded(
+        {"name": "uploaded.yaml", "content": PRESETS["polydisperse_circles"].yaml_text.encode("utf-8")}
+    )
+    assert app.state.yaml_download_name == "uploaded.yaml"
+    assert app.state.config_valid is True
+
+    app._on_yaml_uploaded({"name": "bad.yaml", "content": b"\xff\xfe"})
+    assert "Failed to read uploaded YAML" in app.state.run_error
+    app.state.run_error = ""
+
+    # Custom shape upload handlers in Studio & Inspector
+    c_preset = PRESETS["custom_cshape"]
+    app._on_custom_shape_uploaded(
+        {"name": "my_cshape.py", "content": c_preset.custom_shape_code.encode("utf-8")}
+    )
+    assert app.state.custom_shape_filename == "my_cshape.py"
+    app._on_inspector_custom_uploaded(
+        {"name": "my_cshape.py", "content": c_preset.custom_shape_code.encode("utf-8")}
+    )
+    assert app.state.inspector_custom_filename == "my_cshape.py"
+
+    # Invalid extrusion thickness cleanly surfaces error without crashing
+    app.load_preset("polydisperse_circles", go_to_studio=True)
+    app.preview_initial()
+    app.state.studio_extrude_thickness = -2.0
+    app.state.dimension_mode = "3D"
+    app._on_dimension_mode_changed()
+    assert "Invalid extrusion thickness" in app.state.run_error
+
+    # Restore valid thickness and verify PNG/VTK exports of extruded 2D cell
+    app.state.studio_extrude_thickness = 1.5
+    app.refresh_studio_view()
+    assert app.state.run_error == ""
+    assert len(app.export_studio_cell(0, "png")) > 0
+    assert len(app.export_studio_cell(0, "vtk")) > 0
+
+    # 3D preset initial view, run, 3D STL export, and 3D Inspector roundtrip
+    app.load_preset("periodic_spheres_3d", go_to_studio=True)
+    assert app.state.dimension_mode == "3D"
+    asyncio.run(app.run_optimisation())
+    app.state.studio_view_mode = "initial"
+    app.refresh_studio_view()
+    json_3d = app.export_studio_cell(0, "json")
+    assert len(app.export_studio_cell(0, "stl")) > 0
+
+    app._on_inspector_cell_uploaded({"name": "cell_3d.json", "content": json_3d})
+    assert app.state.inspector_is_3d is True
+    assert len(app.export_inspector_cell("vtu")) > 0
+
+    # Cancellation flag triggers clean progress update
+    app.state.is_running = True
+    app.cancel_optimisation()
+    assert app._cancel_event.is_set()
+    app.state.is_running = False
+
+
+def test_ui_port_resolution_fallback_and_installer_help():
+    import socket
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("trame")
+    from trame.app import get_server
+
+    from shapeforge.ui.app import (
+        _find_available_port,
+        _is_port_available,
+        _resolve_listen_port,
+    )
+
+    server = get_server(name="test_port_resolve", client_type="vue3")
+
+    # Bind an ephemeral port to simulate an occupied port
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy_sock:
+        busy_sock.bind(("127.0.0.1", 0))
+        busy_port = busy_sock.getsockname()[1]
+
+        assert _is_port_available("127.0.0.1", busy_port) is False
+        alt_port = _find_available_port("127.0.0.1", start_port=busy_port)
+        assert alt_port != busy_port
+        assert _is_port_available("127.0.0.1", alt_port) is True
+
+        resolved = _resolve_listen_port(
+            server, port=busy_port, host="127.0.0.1", argv=[]
+        )
+        assert resolved != busy_port
+        assert _resolve_listen_port(server, port=0, host="127.0.0.1", argv=[]) == 0
+
+    assert _resolve_listen_port(server, port=busy_port, host="127.0.0.1", argv=[]) == busy_port
+
+    # Verify installer script existence and platform help command
+    repo_root = Path(__file__).resolve().parents[1]
+    sh_script = repo_root / "scripts" / "install.sh"
+    ps_script = repo_root / "scripts" / "install.ps1"
+    assert sh_script.exists() and ps_script.exists()
+
+    if sys.platform == "win32":
+        res = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                f"Get-Help '{ps_script}' -Detailed | Out-String",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "InstallDir" in res.stdout
+    else:
+        res = subprocess.run(
+            ["bash", str(sh_script), "--help"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "--dir PATH" in res.stdout
+        assert "--from-repo" in res.stdout
+
+
+def test_ui_matrix_and_trim_controls(tmp_path):
+    pv = pytest.importorskip("pyvista")
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from shapeforge.ui.app import create_app
+
+    server = get_server(name="test_matrix_trim_ui", client_type="vue3")
+    app = create_app(server=server)
+    html_str = app.ui.html
+    assert "Matrix" in html_str
+    assert "Trim to Box" in html_str
+    assert app.state.studio_matrix_3d is True
+    assert app.state.studio_clip_3d is True
+    assert app.state.studio_bg_3d == "#ffffff"
+    assert app.state.studio_matrix_opacity_3d == 1.0
+    assert app.state.inspector_matrix_3d is True
+    assert app.state.inspector_clip_3d is True
+    assert app.state.inspector_bg_3d == "#ffffff"
+    assert app.state.inspector_matrix_opacity_3d == 1.0
+
+    app.load_preset("periodic_spheres_3d", go_to_studio=True)
+    app.preview_initial()
+    assert len(app._studio_plotter.actors) >= 3  # inclusions + matrix + box outline
+    assert tuple(app._studio_plotter.background_color.int_rgb) == (255, 255, 255)
+
+    trimmed_stl = tmp_path / "ui_trimmed.stl"
+    trimmed_stl.write_bytes(app.export_studio_cell(0, "stl"))
+    trimmed_mesh = pv.read(trimmed_stl)
+    assert trimmed_mesh.bounds[0] >= -1e-4
+    assert trimmed_mesh.bounds[1] <= 15.0 + 1e-4
+
+    # Disable matrix & clipping cleanly
+    app.state.studio_matrix_3d = False
+    app.state.studio_clip_3d = False
+    app.refresh_studio_view()
+    assert app.state.has_studio_3d is True
+
+    # Verify matrix opacity slider, planar slice UI controls, background picker & exports
+    assert "Matrix Opacity" in html_str
+    assert "Slice Plane:" in html_str
+    assert "Cutaway" in html_str
+    assert "Section" in html_str
+    assert "Background" in html_str
+
+    app.state.studio_bg_3d = "#ffffff"
+    app.state.studio_matrix_3d = True
+    app.state.studio_matrix_opacity_3d = 0.70
+    app.state.studio_slice_axis_3d = "z"
+    app.state.studio_slice_pos_3d = 0.5
+    app.state.studio_slice_mode_3d = "cutaway"
+    app.refresh_studio_view()
+    assert tuple(app._studio_plotter.background_color.int_rgb) == (255, 255, 255)
+    assert len(app.export_studio_cell(0, "png")) > 0
+
+    app.state.studio_slice_mode_3d = "section"
+    app.refresh_studio_view()
+    assert len(app.export_studio_cell(0, "png")) > 0
+
+    # Verify Fullscreen + collapsible left panel support in Studio and Inspector
+    assert "sf-viewport-card" in html_str
+    assert "sf-viewport-maximized" in html_str
+    assert "mdi-fullscreen" in html_str
+    assert "mdi-fullscreen-exit" in html_str
+    assert "studio_fullscreen" in html_str
+    assert "inspector_fullscreen" in html_str
+    assert "studio_sidebar_collapsed" in html_str
+    assert "inspector_sidebar_collapsed" in html_str
+    assert app.state.studio_fullscreen is False
+    assert app.state.inspector_fullscreen is False
+    assert app.state.studio_sidebar_collapsed is False
+    assert app.state.inspector_sidebar_collapsed is False
+
+    app.state.studio_sidebar_collapsed = True
+    app.state.studio_fullscreen = True
+    app._on_studio_sidebar_toggled()
+    assert app.state.studio_sidebar_collapsed is True
+    assert app.state.studio_fullscreen is True
+    app.state.inspector_sidebar_collapsed = True
+    app.state.inspector_fullscreen = True
+    app._on_inspector_sidebar_toggled()
+    assert app.state.inspector_sidebar_collapsed is True
+    assert app.state.inspector_fullscreen is True
+
+
+
+
+

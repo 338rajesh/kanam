@@ -382,4 +382,57 @@ export:
   dpi: 100
 """,
     ),
+    "periodic_spheres_3d": PresetSpec(
+        id="periodic_spheres_3d",
+        title="3D Periodic Spheres",
+        subtitle="3D cuboid RVE packed with polydisperse spherical inclusions and PBC.",
+        badge="3D RVE",
+        yaml_text="""num_cells: 1
+metadata:
+  title: spheres-3d-rve
+  rng_seed: 42
+  log_level: info
+
+domain:
+  shape: cuboid
+  bounds:
+    x_min: 0.0
+    y_min: 0.0
+    z_min: 0.0
+    x_max: 15.0
+    y_max: 15.0
+    z_max: 15.0
+
+shapes:
+  - name: Sphere
+    volume_fraction: 0.25
+    params:
+      radius: uniform(0.8, 0.5)
+
+packing:
+  periodicity: true
+  min_gap_ratio: 0.05
+  proj_buffer_ratio: 1.0
+  adjust_bounds_to_exact_vf: false
+
+solver:
+  init_method: sobol
+  optimiser:
+    name: nmspg
+    iter_max: 500
+    iter_memory: 10
+    epsilon: 1.0e-6
+
+export:
+  output_dir: ./output_3d_spheres
+  as_array: false
+  formats:
+    - png
+    - json
+  background: 20
+  facecolor: 235
+  image_dimensions: [512, 512]
+  dpi: 100
+""",
+    ),
 }

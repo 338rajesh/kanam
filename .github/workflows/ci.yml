@@ -10,22 +10,89 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup headless display (Xvfb on Linux, Mesa3D on Windows)
+        uses: pyvista/setup-headless-display-action@v3
+
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@v6
         with:
           version: "latest"
+          enable-cache: true
 
-      - name: Run tests
-        run: |
-          uv run --group dev pytest --cov=shapeforge --cov-report=xml
+      - name: Install package, dev, and UI dependencies
+        run: uv sync --group dev --extra ui
+
+      - name: Run full test suite with coverage (Linux)
+        if: runner.os == 'Linux'
+        run: uv run --no-sync pytest --cov=shapeforge --cov-report=xml
+
+      - name: Run full test suite (macOS and Windows)
+        if: runner.os != 'Linux'
+        run: uv run --no-sync pytest
 
       - name: Upload coverage reports to Codecov
+        if: matrix.os == 'ubuntu-latest'
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup headless display (Xvfb on Linux, Mesa3D on Windows)
+        uses: pyvista/setup-headless-display-action@v3
+
+      - name: Install the latest version of uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Test install, launch, upgrade, and uninstall (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          DEST="${RUNNER_TEMP}/shapeforge-studio-test"
+          bash scripts/install.sh --dir "${DEST}" --from-repo . --yes
+          "${DEST}/launch-shapeforge-ui.sh" --help > /dev/null
+          "${DEST}/shapeforge" --help > /dev/null
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            test -x "${DEST}/Launch-ShapeForge-UI.command"
+          fi
+          bash scripts/install.sh --dir "${DEST}" --from-repo . --upgrade --yes
+          bash scripts/install.sh --dir "${DEST}" --uninstall --yes
+          test ! -d "${DEST}"
+
+      - name: Test install, launch, upgrade, and uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $Dest = Join-Path $env:RUNNER_TEMP "shapeforge-studio-test"
+          powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir $Dest -Yes
+          & (Join-Path $Dest "Launch-ShapeForge-UI.bat") --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $Dest "shapeforge.bat") --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir $Dest -Upgrade -Yes
+          powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir $Dest -Uninstall -Yes
+          if (Test-Path $Dest) { throw "Install directory was not removed on uninstall." }

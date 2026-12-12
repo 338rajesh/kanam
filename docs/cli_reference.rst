@@ -46,7 +46,7 @@ Options and Flags
        shapeforge config.yaml --log debug
 
 ``--custom-shapes [CUSTOM_SHAPES ...]``
-    Optional list of paths to Python files defining custom subclasses of ``gbox.Shape2D``. Dynamically imports and registers the shape classes prior to configuration parsing.
+    Optional list of paths to Python files defining custom subclasses of ``gbox.Shape2D`` or ``shapeforge.Shape3D``. Dynamically imports and registers the shape classes prior to configuration parsing.
 
     Example:
 
@@ -152,8 +152,8 @@ Interactive Web UI (``shapeforge-ui``)
 ======================================
 
 When installed with the optional UI extra (``pip install "shapeforge[ui]"``),
-ShapeForge also provides the ``shapeforge-ui`` command to launch the Trame + Vuetify 3
-browser interface:
+ShapeForge also provides the ``shapeforge-ui`` command to launch the Trame + Vuetify 3 + PyVista
+browser studio for 2D/3D RVE generation, 2D-to-3D extrusion, Cell Inspection, and multi-format export:
 
 .. code-block:: bash
 
@@ -166,11 +166,32 @@ Common Options
     Start the web server without automatically opening a browser window.
 
 ``-p PORT, --port PORT``
-    TCP port for the web server (default: ``8080``).
+    TCP port for the web server (default: ``8080``; automatically falls back to the next open port if busy).
 
 ``--host HOST``
     Network interface to bind to (default: ``0.0.0.0``).
 
 ``-h, --help``
     Display all Trame server and WebSocket configuration options.
+
+Standalone Installer Scripts
+----------------------------
+
+* **Linux / macOS** (``scripts/install.sh``):
+
+  .. code-block:: bash
+
+     bash scripts/install.sh [--dir PATH] [--from-repo [PATH] | --pypi | --source SPEC] \
+                             [--upgrade] [--uninstall] [--launch] [-y | --yes]
+
+* **Windows PowerShell** (``scripts/install.ps1``):
+
+  .. code-block:: powershell
+
+     powershell -ExecutionPolicy Bypass -File scripts\install.ps1 `
+       [-InstallDir PATH] [-Source SPEC] [-PyPI] [-Upgrade] [-Uninstall] [-Launch] [-Yes]
+
+* ``--dir`` / ``-InstallDir``: Destination folder (defaults to ``$HOME/shapeforge-studio``; prompts if omitted interactively). Contains ``.venv``, ``launch-shapeforge-ui.sh`` / ``Launch-ShapeForge-UI.bat``, ``shapeforge`` CLI wrapper, and a ``.shapeforge-install`` marker file.
+* ``--upgrade`` / ``-Upgrade``: Upgrades ShapeForge and UI packages inside the existing virtual environment.
+* ``--uninstall`` / ``-Uninstall``: Safely deletes the installation directory only after verifying the ``.shapeforge-install`` marker (prompts for confirmation unless ``--yes`` / ``-Yes`` is passed).
 
