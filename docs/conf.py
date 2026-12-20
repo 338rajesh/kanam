@@ -6,13 +6,13 @@
 import os
 import sys
 
-# Insert the parent directory containing the shapeforge package into sys.path
+# Insert the parent directory containing the kanam package into sys.path
 sys.path.insert(0, os.path.abspath(".."))
 
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
-project = "ShapeForge"
+project = "Kanam"
 copyright = "2026, Rajesh Nakka"
 author = "Rajesh Nakka"
 version = "0.2.0"
@@ -79,12 +79,12 @@ exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
 html_theme = "pydata_sphinx_theme"
 html_static_path = ["_static"]
-html_title = "ShapeForge Documentation"
+html_title = "Kanam Documentation"
 
 html_theme_options = {
-    "github_url": "https://github.com/338rajesh/shapeforge",
+    "github_url": "https://github.com/338rajesh/kanam",
     "logo": {
-        "text": "ShapeForge",
+        "text": "Kanam",
     },
     "navbar_align": "left",
     "navigation_depth": 4,

@@ -1,5 +1,5 @@
 """
-Trame Vuetify 3 Web Application for ShapeForge.
+Trame Vuetify 3 Web Application for Kanam.
 =================================================
 
 Provides the interactive browser-based UI with three coordinated views:
@@ -79,9 +79,9 @@ def _unwrap_client_file(value: Any) -> ClientFile | None:
     return None if cf.is_empty else cf
 
 
-class ShapeForgeApp(TrameApp):
+class KanamApp(TrameApp):
     """
-    Main Trame Vuetify 3 application controller for ShapeForge.
+    Main Trame Vuetify 3 application controller for Kanam.
 
     Parameters
     ----------
@@ -232,7 +232,7 @@ class ShapeForgeApp(TrameApp):
         Parameters
         ----------
         preset_id : str
-            Identifier key in :data:`~shapeforge.ui.presets.PRESETS`.
+            Identifier key in :data:`~kanam.ui.presets.PRESETS`.
         go_to_studio : bool, optional
             If True, switches the active navigation tab to ``'studio'``
             (default: False).
@@ -1073,7 +1073,7 @@ class ShapeForgeApp(TrameApp):
 
     def _build_ui(self) -> SinglePageLayout:
         with SinglePageLayout(self.server) as layout:
-            layout.title.set_text("ShapeForge")
+            layout.title.set_text("Kanam")
 
             with layout.toolbar:
                 with v3.VTabs(
@@ -1161,7 +1161,7 @@ class ShapeForgeApp(TrameApp):
             ):
                 with v3.VCardText():
                     html.Div(
-                        "ShapeForge Studio",
+                        "Kanam Studio",
                         classes="text-h4 font-weight-bold mb-2",
                     )
                     html.Div(
@@ -1846,7 +1846,7 @@ class ShapeForgeApp(TrameApp):
                         prepend_icon="mdi-folder-zip-outline",
                         disabled=("!has_records",),
                         click=(
-                            "utils.download('shapeforge_batch.zip', "
+                            "utils.download('kanam_batch.zip', "
                             "trigger('export_studio_zip', []), 'application/zip')"
                         ),
                     )
@@ -1924,9 +1924,9 @@ class ShapeForgeApp(TrameApp):
                     )
 
 
-def create_app(server: Any = None) -> ShapeForgeApp:
+def create_app(server: Any = None) -> KanamApp:
     """
-    Instantiate and initialize the ShapeForge Trame application.
+    Instantiate and initialize the Kanam Trame application.
 
     Parameters
     ----------
@@ -1935,12 +1935,12 @@ def create_app(server: Any = None) -> ShapeForgeApp:
 
     Returns
     -------
-    ShapeForgeApp
+    KanamApp
         Configured Trame application ready to serve.
     """
     logging.getLogger("trame_client").setLevel(logging.WARNING)
     logging.getLogger("trame_server").setLevel(logging.WARNING)
-    return ShapeForgeApp(server=server)
+    return KanamApp(server=server)
 
 
 def _is_port_available(host: str, port: int) -> bool:
@@ -2002,7 +2002,7 @@ def _resolve_listen_port(
         return requested
     fallback = _find_available_port(eff_host, requested + 1)
     print(
-        f"[shapeforge-ui] Port {requested} is already in use; "
+        f"[kanam-ui] Port {requested} is already in use; "
         f"using available port {fallback} instead."
     )
     return fallback
@@ -2010,7 +2010,7 @@ def _resolve_listen_port(
 
 def main(**kwargs: Any) -> None:
     """
-    CLI entry point for launching the ``shapeforge-ui`` web application.
+    CLI entry point for launching the ``kanam-ui`` web application.
 
     Automatically resolves a free port when the default or requested port is
     already occupied, prints lifecycle guidance, and delegates to ``server.start``.
@@ -2031,5 +2031,5 @@ def main(**kwargs: Any) -> None:
         )
         if resolved_port != 0 or "port" in start_kwargs:
             start_kwargs["port"] = resolved_port
-    print("Starting ShapeForge Studio (keep this terminal open, press Ctrl+C to stop)...")
+    print("Starting Kanam Studio (keep this terminal open, press Ctrl+C to stop)...")
     app.server.start(**start_kwargs)

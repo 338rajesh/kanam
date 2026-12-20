@@ -7,26 +7,26 @@ import numpy as np
 import pytest
 import yaml
 
-from shapeforge.cell import Cell
-from shapeforge.cell_3d import (
+from kanam.cell import Cell
+from kanam.cell_3d import (
     CellDomain3D,
     Inclusions3D,
     generate_periodic_copies_3d,
     initialise_shapes_3d,
     sphere_intersects_box,
 )
-from shapeforge.config import ShapeForgeConfig
-from shapeforge.main import generate_cell_3d, main
-from shapeforge.overlap_optim import CellShapes3DOverlap
-from shapeforge.registry import ShapeRegistry, register_shape
-from shapeforge.shapes_3d import (
+from kanam.config import KanamConfig
+from kanam.main import generate_cell_3d, main
+from kanam.overlap_optim import CellShapes3DOverlap
+from kanam.registry import ShapeRegistry, register_shape
+from kanam.shapes_3d import (
     Bounds3DCuboid,
     Shape3D,
     Shape3DPose,
     Sphere,
     euler_xyz_rotation_matrix,
 )
-from shapeforge.utils import PI
+from kanam.utils import PI
 
 
 @pytest.fixture(autouse=True)
@@ -376,14 +376,14 @@ def test_3d_spheres_config_generation_and_cli(tmp_path, monkeypatch):
             "dpi": 72,
         },
     }
-    cfg = ShapeForgeConfig.from_dict(cfg_dict)
+    cfg = KanamConfig.from_dict(cfg_dict)
     assert cfg.dimension == 3
     assert cfg.shapes[0].name == "sphere"
 
     with open(cfg_path, "w") as f:
         yaml.safe_dump(cfg_dict, f)
 
-    monkeypatch.setattr(sys, "argv", ["shapeforge", str(cfg_path)])
+    monkeypatch.setattr(sys, "argv", ["kanam", str(cfg_path)])
     main()
 
     assert (out_dir / "final_0.json").exists()
@@ -401,12 +401,12 @@ def test_3d_spheres_config_generation_and_cli(tmp_path, monkeypatch):
     bad_cfg = dict(cfg_dict)
     bad_cfg["shapes"] = [{"name": "Circle", "volume_fraction": 0.1, "params": {"radius": 1.0}}]
     with pytest.raises(ValueError, match="Unknown 3D shape"):
-        ShapeForgeConfig.from_dict(bad_cfg)
+        KanamConfig.from_dict(bad_cfg)
 
 
 def test_3d_pyvista_plotter_and_mesh_export(tmp_path):
     pytest.importorskip("pyvista")
-    from shapeforge.plotter import CellPlotter3D
+    from kanam.plotter import CellPlotter3D
 
     domain = CellDomain3D([0.0, 0.0, 0.0, 10.0, 10.0, 10.0])
     shapes = Inclusions3D(
@@ -434,9 +434,9 @@ def test_trame_3d_ui_integration():
     pytest.importorskip("trame_pyvista")
     from trame.app import get_server
 
-    from shapeforge.ui.app import create_app
+    from kanam.ui.app import create_app
 
-    server = get_server(name="test_shapeforge_3d_ui", client_type="vue3")
+    server = get_server(name="test_kanam_3d_ui", client_type="vue3")
     app = create_app(server=server)
     assert "html-error" not in app.ui.html
 
@@ -464,8 +464,8 @@ def test_trame_3d_ui_integration():
 
 def test_3d_nonperiodic_projection_6dof_solve_and_generate_cell_3d(tmp_path):
     """Cover non-periodic 3D projection clamping, 6-DOF solve, and generate_cell_3d()."""
-    from shapeforge.main import generate_cell_3d
-    from shapeforge.shapes_3d import Bounds3DCuboid, Shape3D, Shape3DPose, euler_xyz_rotation_matrix
+    from kanam.main import generate_cell_3d
+    from kanam.shapes_3d import Bounds3DCuboid, Shape3D, Shape3DPose, euler_xyz_rotation_matrix
 
     @register_shape("test_asymm_nonperiodic")
     class AsymmRod3D(Shape3D):
@@ -584,11 +584,11 @@ def test_3d_nonperiodic_projection_6dof_solve_and_generate_cell_3d(tmp_path):
 def test_3d_sampler_orientations_inclusions3d_and_multisphere_plotter(tmp_path):
     """Cover PositionSampler3D, initialise_shapes_3d orientation specs, Inclusions3D & CellPlotter3D."""
     pytest.importorskip("pyvista")
-    from shapeforge.cell import initialise_shapes_3d
-    from shapeforge.config import ShapeConfig
-    from shapeforge.plotter import CellPlotter3D
-    from shapeforge.shapes_3d import Shape3D, Shape3DPose
-    from shapeforge.utils import DistributionSpec
+    from kanam.cell import initialise_shapes_3d
+    from kanam.config import ShapeConfig
+    from kanam.plotter import CellPlotter3D
+    from kanam.shapes_3d import Shape3D, Shape3DPose
+    from kanam.utils import DistributionSpec
 
     @register_shape("test_dumbbell3d")
     class Dumbbell3D(Shape3D):
@@ -663,8 +663,8 @@ def test_3d_sampler_orientations_inclusions3d_and_multisphere_plotter(tmp_path):
     assert len(incls) == 0
 
     # Extrude custom concave CShape cell to VTK and VTU
-    from shapeforge.ui.backend import run_generation_in_memory
-    from shapeforge.ui.presets import PRESETS
+    from kanam.ui.backend import run_generation_in_memory
+    from kanam.ui.presets import PRESETS
 
     c_preset = PRESETS["custom_cshape"]
     c_records = run_generation_in_memory(
@@ -684,8 +684,8 @@ def test_3d_matrix_box_and_boundary_clipping(tmp_path):
     pv = pytest.importorskip("pyvista")
     import gbox as gb
 
-    from shapeforge.cell import CellDomain2D, Inclusions2D
-    from shapeforge.plotter import CellPlotter3D
+    from kanam.cell import CellDomain2D, Inclusions2D
+    from kanam.plotter import CellPlotter3D
 
     # 1. 3D Sphere crossing x=10 boundary
     domain_3d = CellDomain3D([0.0, 0.0, 0.0, 10.0, 10.0, 10.0])
@@ -747,7 +747,7 @@ def test_3d_matrix_box_and_boundary_clipping(tmp_path):
 def test_3d_matrix_opacity_and_plane_slicing(tmp_path):
     """Verify matrix_opacity forwarding and X/Y/Z cutaway & planar section slicing."""
     pv = pytest.importorskip("pyvista")
-    from shapeforge.plotter import CellPlotter3D
+    from kanam.plotter import CellPlotter3D
 
     dom = CellDomain3D([0.0, 0.0, 0.0, 10.0, 10.0, 10.0])
     shapes = Inclusions3D([Sphere(2.0, [5.0, 5.0, 5.0])])

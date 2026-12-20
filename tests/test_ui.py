@@ -5,9 +5,9 @@ import zipfile
 import numpy as np
 import pytest
 
-from shapeforge.main import generate_cell_2d_detailed
-from shapeforge.optim import OptimisationProblem, nmspg
-from shapeforge.ui.backend import (
+from kanam.main import generate_cell_2d_detailed
+from kanam.optim import OptimisationProblem, nmspg
+from kanam.ui.backend import (
     bytes_to_data_url,
     compute_cell_metrics,
     export_batch_zip_bytes,
@@ -19,7 +19,7 @@ from shapeforge.ui.backend import (
     run_generation_in_memory,
     validate_yaml_text,
 )
-from shapeforge.ui.presets import PRESETS
+from kanam.ui.presets import PRESETS
 
 
 def test_nmspg_callback_and_cancel():
@@ -186,9 +186,9 @@ def test_trame_app_end_to_end():
     pytest.importorskip("trame_vuetify")
     from trame.app import get_server
 
-    from shapeforge.ui.app import create_app
+    from kanam.ui.app import create_app
 
-    server = get_server(name="test_shapeforge_ui", client_type="vue3")
+    server = get_server(name="test_kanam_ui", client_type="vue3")
     app = create_app(server=server)
     html_str = app.ui.html
     assert "html-error" not in html_str
@@ -239,9 +239,9 @@ def test_2d_to_3d_extrusion_backend_and_app(tmp_path):
     pytest.importorskip("trame_vuetify")
     from trame.app import get_server
 
-    from shapeforge.plotter import CellPlotter3D
-    from shapeforge.ui.app import create_app
-    from shapeforge.ui.backend import populate_3d_plotter
+    from kanam.plotter import CellPlotter3D
+    from kanam.ui.app import create_app
+    from kanam.ui.backend import populate_3d_plotter
 
     # Generate a 2D periodic multiphase cell (Circles + Ellipses)
     preset = PRESETS["periodic_multiphase"]
@@ -318,7 +318,7 @@ def test_ui_uploads_3d_exports_cancel_and_error_guards():
     pytest.importorskip("trame_vuetify")
     from trame.app import get_server
 
-    from shapeforge.ui.app import create_app
+    from kanam.ui.app import create_app
 
     server = get_server(name="test_ui_robustness", client_type="vue3")
     app = create_app(server=server)
@@ -389,7 +389,7 @@ def test_ui_port_resolution_fallback_and_installer_help():
     pytest.importorskip("trame")
     from trame.app import get_server
 
-    from shapeforge.ui.app import (
+    from kanam.ui.app import (
         _find_available_port,
         _is_port_available,
         _resolve_listen_port,
@@ -453,7 +453,7 @@ def test_ui_matrix_and_trim_controls(tmp_path):
     pytest.importorskip("trame_vuetify")
     from trame.app import get_server
 
-    from shapeforge.ui.app import create_app
+    from kanam.ui.app import create_app
 
     server = get_server(name="test_matrix_trim_ui", client_type="vue3")
     app = create_app(server=server)

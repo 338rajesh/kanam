@@ -6,9 +6,9 @@ Configuration Models
 
 Immutable dataclass schemas for configuration file parsing, validation, and serialization.
 
-.. currentmodule:: shapeforge.config
+.. currentmodule:: kanam.config
 
-.. automodule:: shapeforge.config
+.. automodule:: kanam.config
    :members:
    :undoc-members:
    :show-inheritance:

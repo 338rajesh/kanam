@@ -5,7 +5,7 @@ from typing import Self
 import gbox as gb
 import numpy as np
 
-from shapeforge import register_shape
+from kanam import register_shape
 
 
 @register_shape("cshape")
@@ -154,7 +154,7 @@ class CShape(gb.Shape2D):
             d.get("orientation", 0.0),
         )
 
-    # 9. Stubs to satisfy gbox.Shape2D ABC (not used by ShapeForge)
+    # 9. Stubs to satisfy gbox.Shape2D ABC (not used by Kanam)
     @property
     def perimeter(self) -> float:
         return float(

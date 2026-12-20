@@ -75,7 +75,7 @@ class CellPlotter(gb.ShapesPlotter):
     Examples
     --------
     >>> import gbox as gb
-    >>> from shapeforge.plotter import CellPlotter
+    >>> from kanam.plotter import CellPlotter
     >>> plotter = CellPlotter(background='black', foreground='white', size=(256, 256))
     >>> circles = [gb.Circle(1.0, centre=[2, 2]), gb.Circle(1.0, centre=[5, 5])]
     >>> arr = plotter.plot(circles, bounds=gb.Bounds2DRectangular(0, 0, 10, 10))
@@ -188,7 +188,7 @@ def _require_pyvista() -> Any:
     except ModuleNotFoundError as exc:
         raise ImportError(
             "3D visualization requires PyVista. "
-            'Install it with: pip install "shapeforge[viz3d]"'
+            'Install it with: pip install "kanam[viz3d]"'
         ) from exc
     return pv
 
@@ -206,8 +206,8 @@ class CellPlotter3D:
     """
     PyVista-based 3D visualization and mesh exporter for 3D and extruded 2D unit cells.
 
-    Supports native spherical inclusions (:class:`~shapeforge.shapes_3d.Sphere`),
-    future non-spherical :class:`~shapeforge.shapes_3d.Shape3D` subclasses
+    Supports native spherical inclusions (:class:`~kanam.shapes_3d.Sphere`),
+    future non-spherical :class:`~kanam.shapes_3d.Shape3D` subclasses
     implementing either ``to_mesh()`` or ``union_of_spheres()``, and 2D
     :class:`gbox.Shape2D` inclusions extruded along $+Z$ by a prescribed
     thickness.

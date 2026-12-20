@@ -2,7 +2,7 @@ import sys
 
 import pytest
 
-from shapeforge.main import generate_cell_2d, main
+from kanam.main import generate_cell_2d, main
 
 
 def test_periodicity_supported(tmp_path):
@@ -92,7 +92,7 @@ def test_cli_main_invocation(tmp_path, monkeypatch):
 
     prof_file = tmp_path / "run.prof"
     test_args = [
-        "shapeforge",
+        "kanam",
         str(cfg_path),
         "--log",
         "debug",

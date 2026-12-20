@@ -4,7 +4,7 @@
 Examples
 ========
 
-This guide provides practical, ready-to-run examples demonstrating common workflows in ShapeForge, from basic monodisperse packings to advanced multi-phase periodic composites and custom shape registration.
+This guide provides practical, ready-to-run examples demonstrating common workflows in Kanam, from basic monodisperse packings to advanced multi-phase periodic composites and custom shape registration.
 
 Example 1: Polydisperse Circular Inclusions
 ===========================================
@@ -66,7 +66,7 @@ Running from the CLI
 
 .. code-block:: bash
 
-   shapeforge circles.yaml
+   kanam circles.yaml
 
 Example 2: Multi-Phase Packing with Circles and Ellipses
 ========================================================
@@ -135,7 +135,7 @@ Python API Execution
 
 .. code-block:: python
 
-   from shapeforge import generate_cell_2d
+   from kanam import generate_cell_2d
 
    cells = generate_cell_2d("multiphase.yaml")
    initial_cell, final_cell = cells[0]
@@ -148,14 +148,14 @@ Python API Execution
 Example 3: Periodic Boundary Conditions & Tiling
 ================================================
 
-When ``packing.periodicity: true`` is enabled, ShapeForge enforces toroidal boundary conditions. Inclusions that cross any of the four domain walls are automatically split, and translated periodic ghost copies are placed on the opposing wall.
+When ``packing.periodicity: true`` is enabled, Kanam enforces toroidal boundary conditions. Inclusions that cross any of the four domain walls are automatically split, and translated periodic ghost copies are placed on the opposing wall.
 
 Checking Periodic Continuity in Python
 --------------------------------------
 
 .. code-block:: python
 
-   from shapeforge import generate_cell_2d
+   from kanam import generate_cell_2d
    import numpy as np
 
    cells = generate_cell_2d("multiphase.yaml")
@@ -176,7 +176,7 @@ Checking Periodic Continuity in Python
 Example 4: Implementing and Registering a Custom Shape
 ======================================================
 
-ShapeForge allows users to define arbitrary 2D geometric shapes by subclassing ``gbox.Shape2D``.
+Kanam allows users to define arbitrary 2D geometric shapes by subclassing ``gbox.Shape2D``.
 
 To integrate a custom shape with the optimizer and visualization engines, implement:
 
@@ -194,7 +194,7 @@ Custom Shape Definition (``cshape.py``)
    from __future__ import annotations
    import gbox as gb
    import numpy as np
-   from shapeforge import register_shape
+   from kanam import register_shape
 
    @register_shape("cshape")
    class CShape(gb.Shape2D):
@@ -314,7 +314,7 @@ To match the target volume fraction exactly, enable ``adjust_bounds_to_exact_vf:
      min_gap_ratio: 0.05
      adjust_bounds_to_exact_vf: true
 
-When enabled, ShapeForge computes the exact required domain area:
+When enabled, Kanam computes the exact required domain area:
 
 $$A_{\text{required}} = \frac{A_{\text{actual inclusions}}}{\sum \phi_i}$$
 
@@ -327,7 +327,7 @@ Saved unit cell configurations can be loaded back into memory for further geomet
 
 .. code-block:: python
 
-   from shapeforge import Cell
+   from kanam import Cell
    import numpy as np
 
    # Load saved cell from JSON, YAML, Pickle, or NPZ
@@ -351,7 +351,7 @@ Saved unit cell configurations can be loaded back into memory for further geomet
 Example 7: 3D Spherical RVE Generation & Mesh Export
 ====================================================
 
-ShapeForge natively supports 3D cuboid domains, polydisperse or monodisperse ``Sphere`` inclusions (including ``scale=0.0``), 26-neighbor periodic boundary conditions, 5-DOF / 6-DOF analytical gradients, PyVista visualization, and VTK/VTU/STL mesh export.
+Kanam natively supports 3D cuboid domains, polydisperse or monodisperse ``Sphere`` inclusions (including ``scale=0.0``), 26-neighbor periodic boundary conditions, 5-DOF / 6-DOF analytical gradients, PyVista visualization, and VTK/VTU/STL mesh export.
 
 Configuration (``spheres_3d.yaml``)
 -----------------------------------
@@ -411,7 +411,7 @@ Python API & Extruding a 2D Cell to 3D Mesh
 
 .. code-block:: python
 
-   from shapeforge import generate_cell_3d, Cell
+   from kanam import generate_cell_3d, Cell
 
    cells = generate_cell_3d("spheres_3d.yaml")
    _, cell_3d = cells[0]

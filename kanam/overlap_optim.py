@@ -152,8 +152,8 @@ class CellShapes2DOverlap(ShapesOverlap):
     Examples
     --------
     >>> import gbox as gb
-    >>> from shapeforge.cell import CellDomain2D, Inclusions2D
-    >>> from shapeforge.overlap_optim import CellShapes2DOverlap
+    >>> from kanam.cell import CellDomain2D, Inclusions2D
+    >>> from kanam.overlap_optim import CellShapes2DOverlap
     >>> domain = CellDomain2D([0, 0, 10, 10])
     >>> shapes = Inclusions2D([gb.Circle(1.0, centre=[2, 2]), gb.Circle(1.0, centre=[2.5, 2])])
     >>> prob = CellShapes2DOverlap(domain, shapes)
@@ -499,7 +499,7 @@ class CellShapes3DOverlap(ShapesOverlap):
     Overlap penalty cost and analytic gradient for 3D cell packing.
 
     Approximates each 3D inclusion as a union of body-frame spheres obtained via
-    :meth:`~shapeforge.shapes_3d.Shape3D.union_of_spheres`. Computes the aggregate
+    :meth:`~kanam.shapes_3d.Shape3D.union_of_spheres`. Computes the aggregate
     overlap potential:
 
     $$f(x) = \sum_{k < l} \max\left(0, (r_k^{\text{eff}} + r_l^{\text{eff}}) - d_{kl}\right)^2$$

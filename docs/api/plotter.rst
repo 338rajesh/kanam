@@ -6,9 +6,9 @@ Visualization & Plotting
 
 2D Matplotlib (:class:`CellPlotter`) and 3D PyVista (:class:`CellPlotter3D`) rendering engines, supporting native shapes, custom inclusions, 2D-to-3D extrusion, and VTK/VTU/STL mesh export.
 
-.. currentmodule:: shapeforge.plotter
+.. currentmodule:: kanam.plotter
 
-.. automodule:: shapeforge.plotter
+.. automodule:: kanam.plotter
    :members:
    :undoc-members:
    :show-inheritance:

@@ -22,11 +22,11 @@ from .shapes_3d import SHAPES_3D_MAPPING, Shape3D
 
 class ShapeRegistry:
     """
-    Central registry for 2D and 3D inclusion shape types supported by ShapeForge.
+    Central registry for 2D and 3D inclusion shape types supported by Kanam.
 
     Starts pre-populated with built-in 2D ``gbox`` shapes (``'circle'``,
     ``'ellipse'``) and built-in 3D shapes (``'sphere'``). Users can register
-    custom subclasses of :class:`gbox.Shape2D` or :class:`~shapeforge.shapes_3d.Shape3D`
+    custom subclasses of :class:`gbox.Shape2D` or :class:`~kanam.shapes_3d.Shape3D`
     via code, decorator, or external Python files.
 
     Attributes
@@ -68,7 +68,7 @@ class ShapeRegistry:
         shape_cls: type[gb.Shape2D] | type[Shape3D] | None = None,
     ) -> Callable[[Any], Any] | type[gb.Shape2D] | type[Shape3D]:
         """
-        Register a :class:`gbox.Shape2D` or :class:`~shapeforge.shapes_3d.Shape3D` subclass.
+        Register a :class:`gbox.Shape2D` or :class:`~kanam.shapes_3d.Shape3D` subclass.
 
         Can be called as a direct function:
         ``ShapeRegistry.register('my_shape', MyShape)``
@@ -92,7 +92,7 @@ class ShapeRegistry:
         ------
         TypeError
             If ``shape_cls`` is neither a subclass of :class:`gbox.Shape2D` nor
-            :class:`~shapeforge.shapes_3d.Shape3D`.
+            :class:`~kanam.shapes_3d.Shape3D`.
         ValueError
             If the shape class does not implement a callable ``from_params`` method
             or if the name is an empty string.
@@ -262,7 +262,7 @@ class ShapeRegistry:
             )
 
         module_name = (
-            f"shapeforge_custom_{file_path.stem}_{abs(hash(str(file_path)))}"
+            f"kanam_custom_{file_path.stem}_{abs(hash(str(file_path)))}"
         )
         spec = importlib.util.spec_from_file_location(
             module_name, str(file_path)
@@ -318,7 +318,7 @@ def register_shape(
 
     Examples
     --------
-    >>> from shapeforge import register_shape
+    >>> from kanam import register_shape
     >>> import gbox as gb
     >>> @register_shape("star")
     ... class Star(gb.Shape2D):

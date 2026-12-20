@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
-    Guided Windows installer for ShapeForge + ShapeForge Studio Web UI.
+    Guided Windows installer for Kanam + Kanam Studio Web UI.
 
 .DESCRIPTION
-    Creates a self-contained ShapeForge installation (Python 3.14 + virtual
+    Creates a self-contained Kanam installation (Python 3.14 + virtual
     environment + UI dependencies powered by `uv`) inside a chosen directory
-    and writes a double-clickable `Launch-ShapeForge-UI.bat` launcher.
+    and writes a double-clickable `Launch-Kanam-UI.bat` launcher.
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\shapeforge-studio"
+    powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio"
 #>
 
 [CmdletBinding()]
@@ -24,12 +24,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$DefaultDir = Join-Path $HOME "shapeforge-studio"
+$DefaultDir = Join-Path $HOME "kanam-studio"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CandidateRepo = Split-Path -Parent $ScriptDir
 
 function Write-Info([string]$Msg) {
-    Write-Host "[shapeforge-install] $Msg"
+    Write-Host "[kanam-install] $Msg"
 }
 
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
@@ -42,14 +42,14 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
 }
 
 $InstallDir = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir))
-$MarkerFile = Join-Path $InstallDir ".shapeforge-install"
+$MarkerFile = Join-Path $InstallDir ".kanam-install"
 
 if ($Uninstall) {
     if (-not (Test-Path $MarkerFile)) {
-        throw "Refusing to remove '$InstallDir': '.shapeforge-install' marker not found."
+        throw "Refusing to remove '$InstallDir': '.kanam-install' marker not found."
     }
     if (-not $Yes) {
-        $Confirm = Read-Host "Remove ShapeForge installation at '$InstallDir'? [y/N]"
+        $Confirm = Read-Host "Remove Kanam installation at '$InstallDir'? [y/N]"
         if ($Confirm -notmatch '^[Yy]$') {
             Write-Info "Uninstall cancelled."
             exit 0
@@ -62,10 +62,10 @@ if ($Uninstall) {
 
 if ([string]::IsNullOrWhiteSpace($Source)) {
     $PyProjectPath = Join-Path $CandidateRepo "pyproject.toml"
-    if (-not $PyPI -and (Test-Path $PyProjectPath) -and ((Get-Content $PyProjectPath -Raw) -match 'name\s*=\s*"shapeforge"')) {
+    if (-not $PyPI -and (Test-Path $PyProjectPath) -and ((Get-Content $PyProjectPath -Raw) -match 'name\s*=\s*"kanam"')) {
         $Source = "${CandidateRepo}[ui]"
     } else {
-        $Source = "shapeforge[ui]"
+        $Source = "kanam[ui]"
     }
 }
 
@@ -118,7 +118,7 @@ $PipArgs = @("pip", "install", "--python", $VenvPy)
 if ($Upgrade) { $PipArgs += "--upgrade" }
 $PipArgs += $Source
 
-Write-Info "Installing ShapeForge + Web UI dependencies..."
+Write-Info "Installing Kanam + Web UI dependencies..."
 & $UvBin @PipArgs
 
 $PyVer = & $VenvPy -c "import sys; print(sys.version.split()[0])"
@@ -128,47 +128,47 @@ package_spec=$Source
 python_version=$PyVer
 "@ | Set-Content -Encoding UTF8 $MarkerFile
 
-$LauncherBat = Join-Path $InstallDir "Launch-ShapeForge-UI.bat"
+$LauncherBat = Join-Path $InstallDir "Launch-Kanam-UI.bat"
 @"
 @echo off
 setlocal
 set "SCRIPT_DIR=%~dp0"
-"%SCRIPT_DIR%.venv\Scripts\shapeforge-ui.exe" %*
+"%SCRIPT_DIR%.venv\Scripts\kanam-ui.exe" %*
 set "RC=%ERRORLEVEL%"
 if %RC% neq 0 (
     echo.
-    echo ShapeForge UI exited with an error ^(code %RC%^).
+    echo Kanam UI exited with an error ^(code %RC%^).
     if "%~1"=="" pause
 )
 exit /b %RC%
 "@ | Set-Content -Encoding ASCII $LauncherBat
 
-$CliBat = Join-Path $InstallDir "shapeforge.bat"
+$CliBat = Join-Path $InstallDir "kanam.bat"
 @"
 @echo off
 setlocal
 set "SCRIPT_DIR=%~dp0"
-"%SCRIPT_DIR%.venv\Scripts\shapeforge.exe" %*
+"%SCRIPT_DIR%.venv\Scripts\kanam.exe" %*
 "@ | Set-Content -Encoding ASCII $CliBat
 
 @"
-ShapeForge Studio Installation
+Kanam Studio Installation
 ==============================
 
 Installed in: $InstallDir
 
 1. Double-click or run the Browser UI launcher:
-   Launch-ShapeForge-UI.bat
+   Launch-Kanam-UI.bat
 
-2. Run the ShapeForge CLI:
-   shapeforge.bat path\to\config.yaml
+2. Run the Kanam CLI:
+   kanam.bat path\to\config.yaml
 
 3. Uninstall cleanly:
    Delete this directory ($InstallDir).
 "@ | Set-Content -Encoding UTF8 (Join-Path $InstallDir "README.txt")
 
 Write-Info "Installation complete!"
-Write-Info "Launch ShapeForge Studio by running:"
+Write-Info "Launch Kanam Studio by running:"
 Write-Info "  $LauncherBat"
 
 if ($Launch) {

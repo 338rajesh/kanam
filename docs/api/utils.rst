@@ -6,9 +6,9 @@ Utilities & Statistical Samplers
 
 Statistical distribution parsers, pseudorandom/quasi-random samplers, and convergence plotting helpers.
 
-.. currentmodule:: shapeforge.utils
+.. currentmodule:: kanam.utils
 
-.. automodule:: shapeforge.utils
+.. automodule:: kanam.utils
    :members:
    :undoc-members:
    :show-inheritance:

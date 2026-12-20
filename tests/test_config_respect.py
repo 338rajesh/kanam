@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from shapeforge.cell import Cell, CellDomain2D
-from shapeforge.main import build_parser, generate_cell_2d
+from kanam.cell import Cell, CellDomain2D
+from kanam.main import build_parser, generate_cell_2d
 
 
 @pytest.fixture
@@ -162,7 +162,7 @@ def test_init_methods(base_config_dict):
 def test_optimiser_options_respected(base_config_dict, monkeypatch):
     captured_options = {}
 
-    from shapeforge.overlap_optim import CellShapes2DOverlap
+    from kanam.overlap_optim import CellShapes2DOverlap
 
     original_solve = CellShapes2DOverlap.solve
 

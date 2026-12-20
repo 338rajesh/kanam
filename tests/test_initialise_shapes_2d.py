@@ -1,9 +1,9 @@
 import gbox as gb
 import numpy as np
 import pytest
-from shapeforge.cell import CellDomain2D, initialise_shapes_2d
-from shapeforge.config import ShapeConfig
-from shapeforge.overlap_optim import CellShapes2DOverlap
+from kanam.cell import CellDomain2D, initialise_shapes_2d
+from kanam.config import ShapeConfig
+from kanam.overlap_optim import CellShapes2DOverlap
 
 
 @pytest.fixture

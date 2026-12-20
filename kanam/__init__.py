@@ -1,15 +1,15 @@
 """
-ShapeForge: Microstructure and Representative Volume Element (RVE) Generation.
+Kanam: Microstructure and Representative Volume Element (RVE) Generation.
 ==============================================================================
 
-ShapeForge is a high-performance Python package for generating 2D and 3D
+Kanam is a high-performance Python package for generating 2D and 3D
 geometric domains packed with inclusions of arbitrary shapes, sizes, and
 orientations according to prescribed volume fractions and statistical distributions.
 
 Features
 --------
 - Flexible shape definitions: built-in 2D ``Circle`` / ``Ellipse`` (via ``gbox``),
-  3D ``Sphere`` (via :class:`~shapeforge.shapes_3d.Sphere`), and user-defined custom
+  3D ``Sphere`` (via :class:`~kanam.shapes_3d.Sphere`), and user-defined custom
   2D/3D shapes via ``@register_shape``.
 - Advanced spatial initialisation: uniform, Latin Hypercube Sampling (LHS), and
   Sobol low-discrepancy sequences.
@@ -20,7 +20,7 @@ Features
   2D (8-neighbor) / 3D (26-neighbor) ghost shape generation.
 - Integrated 2D (Matplotlib) and 3D (PyVista, including 2D-to-3D extrusion)
   visualization, profiling, and serialization (JSON, YAML, Pickle, NPZ, VTK, VTU, STL).
-- Optional Trame + Vuetify 3 interactive web UI (``shapeforge[ui]`` / ``shapeforge-ui``)
+- Optional Trame + Vuetify 3 interactive web UI (``kanam[ui]`` / ``kanam-ui``)
   for live YAML validation, asynchronous 2D/3D optimization, interactive PyVista
   rendering, 2D extrusion, multi-cell inspection, and exports.
 
@@ -44,7 +44,7 @@ generate_cell_2d : function
     Programmatic API entry point to generate 2D (or configured 3D) cells.
 generate_cell_3d : function
     Programmatic API entry point for 3D unit cells.
-ShapeForgeConfig : class
+KanamConfig : class
     Validated data container for complete task configurations.
 CellPlotter : class
     2D Matplotlib visualization engine supporting native and custom shapes.
@@ -57,20 +57,20 @@ profile_function : function
 ShapeRegistry : class
     Global registry for built-in and user-defined 2D/3D shape classes.
 register_shape : function
-    Decorator to register a custom shape class with ShapeForge.
+    Decorator to register a custom shape class with Kanam.
 
 Examples
 --------
 Programmatically generate a periodic unit cell:
 
->>> from shapeforge import generate_cell
+>>> from kanam import generate_cell
 >>> cells = generate_cell("config.yaml")
 >>> initial_cell, final_cell = cells[0]
 >>> final_cell.plot("microstructure.png")
 """
 
 from .cell import Cell, CellDomain2D, CellDomain3D
-from .config import ShapeForgeConfig
+from .config import KanamConfig
 from .main import generate_cell, generate_cell_2d, generate_cell_3d
 from .plotter import CellPlotter, CellPlotter3D
 from .profiler import Profiler, profile_function
@@ -84,9 +84,9 @@ __all__ = [
     "CellDomain3D",
     "CellPlotter",
     "CellPlotter3D",
+    "KanamConfig",
     "Profiler",
     "Shape3D",
-    "ShapeForgeConfig",
     "ShapeRegistry",
     "Sphere",
     "generate_cell",

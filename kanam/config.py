@@ -1,8 +1,8 @@
 """
-Configuration models and validation schemas for ShapeForge.
+Configuration models and validation schemas for Kanam.
 ===========================================================
 
-Defines immutable, validated data containers for configuring ShapeForge unit cell
+Defines immutable, validated data containers for configuring Kanam unit cell
 generation tasks. Maps directly to user YAML/JSON configuration files.
 
 Classes
@@ -19,7 +19,7 @@ SolverConfig
     Spatial initialisation strategy and optimization engine hyperparameters.
 ExportConfig
     Output directory, image rendering settings, and file formats.
-ShapeForgeConfig
+KanamConfig
     Master top-level configuration encapsulating all subsections.
 """
 
@@ -578,9 +578,9 @@ class ExportConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class ShapeForgeConfig:
+class KanamConfig:
     """
-    Master configuration schema for ShapeForge cell generation jobs.
+    Master configuration schema for Kanam cell generation jobs.
 
     Encapsulates all task parameters, domain boundaries, multi-phase inclusion
     definitions, packing rules, solver options, and export preferences.
@@ -622,13 +622,13 @@ class ShapeForgeConfig:
     @classmethod
     def from_dict(
         cls, data: dict[str, Any], base_dir: Path | None = None
-    ) -> ShapeForgeConfig:
+    ) -> KanamConfig:
         """
-        Parse, validate, and construct a ShapeForgeConfig from a dictionary.
+        Parse, validate, and construct a KanamConfig from a dictionary.
 
         If custom shape files are declared under ``custom_shapes``, they are
         resolved relative to ``base_dir`` and automatically imported into
-        :class:`~shapeforge.registry.ShapeRegistry`.
+        :class:`~kanam.registry.ShapeRegistry`.
 
         Parameters
         ----------
@@ -639,7 +639,7 @@ class ShapeForgeConfig:
 
         Returns
         -------
-        ShapeForgeConfig
+        KanamConfig
             Complete validated configuration instance.
 
         Raises
@@ -666,7 +666,7 @@ class ShapeForgeConfig:
 
         data_validated = Validator.as_dict(
             data_copy,
-            name="ShapeForge Config",
+            name="Kanam Config",
             key_type_map={
                 "num_cells": int,
                 "metadata": dict,
@@ -714,9 +714,9 @@ class ShapeForgeConfig:
     @classmethod
     def from_(
         cls, source: dict[str, Any] | str | Path, base_dir: Path | None = None
-    ) -> ShapeForgeConfig:
+    ) -> KanamConfig:
         """
-        Load a ShapeForgeConfig from a dictionary, YAML file, or JSON file.
+        Load a KanamConfig from a dictionary, YAML file, or JSON file.
 
         Parameters
         ----------
@@ -728,7 +728,7 @@ class ShapeForgeConfig:
 
         Returns
         -------
-        ShapeForgeConfig
+        KanamConfig
             Constructed and validated configuration.
 
         Raises

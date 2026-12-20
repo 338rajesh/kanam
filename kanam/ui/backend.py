@@ -1,5 +1,5 @@
 """
-Pure-Python Backend Helpers for the ShapeForge UI.
+Pure-Python Backend Helpers for the Kanam UI.
 ==================================================
 
 Provides framework-agnostic services for YAML configuration validation,
@@ -35,7 +35,7 @@ from ..cell import (
     initialise_shapes_2d,
     initialise_shapes_3d,
 )
-from ..config import ShapeForgeConfig
+from ..config import KanamConfig
 from ..main import CellGenerationRecord, generate_cell_2d_detailed
 from ..optim import OptimisationResult
 from ..plotter import CellPlotter3D
@@ -105,8 +105,8 @@ def _load_yaml_and_config(
     temp_dir: Path,
     custom_shape_filename: str | None = None,
     custom_shape_code: str | None = None,
-) -> tuple[dict[str, Any], ShapeForgeConfig]:
-    """Parse YAML text, load optional custom shapes, and construct ShapeForgeConfig."""
+) -> tuple[dict[str, Any], KanamConfig]:
+    """Parse YAML text, load optional custom shapes, and construct KanamConfig."""
     if not yaml_text or not yaml_text.strip():
         raise ValueError("YAML configuration cannot be empty.")
 
@@ -127,7 +127,7 @@ def _load_yaml_and_config(
         custom_shape_filename=custom_shape_filename,
         custom_shape_code=custom_shape_code,
     )
-    cfg = ShapeForgeConfig.from_dict(safe_raw, base_dir=temp_dir)
+    cfg = KanamConfig.from_dict(safe_raw, base_dir=temp_dir)
     return safe_raw, cfg
 
 
@@ -147,7 +147,7 @@ def validate_yaml_text(
         Filename for inline custom shape code (e.g. ``'cshape.py'``).
     custom_shape_code : str or None, optional
         Python source defining custom :class:`gbox.Shape2D` or
-        :class:`~shapeforge.shapes_3d.Shape3D` subclasses.
+        :class:`~kanam.shapes_3d.Shape3D` subclasses.
 
     Returns
     -------

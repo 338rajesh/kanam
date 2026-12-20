@@ -1,4 +1,4 @@
-from shapeforge.optim import nmspg, OptimisationProblem
+from kanam.optim import nmspg, OptimisationProblem
 
 import numpy as np
 

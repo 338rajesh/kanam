@@ -35,7 +35,7 @@ jobs:
 
       - name: Run full test suite with coverage (Linux)
         if: runner.os == 'Linux'
-        run: uv run --no-sync pytest --cov=shapeforge --cov-report=xml
+        run: uv run --no-sync pytest --cov=kanam --cov-report=xml
 
       - name: Run full test suite (macOS and Windows)
         if: runner.os != 'Linux'
@@ -72,12 +72,12 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          DEST="${RUNNER_TEMP}/shapeforge-studio-test"
+          DEST="${RUNNER_TEMP}/kanam-studio-test"
           bash scripts/install.sh --dir "${DEST}" --from-repo . --yes
-          "${DEST}/launch-shapeforge-ui.sh" --help > /dev/null
-          "${DEST}/shapeforge" --help > /dev/null
+          "${DEST}/launch-kanam-ui.sh" --help > /dev/null
+          "${DEST}/kanam" --help > /dev/null
           if [[ "${RUNNER_OS}" == "macOS" ]]; then
-            test -x "${DEST}/Launch-ShapeForge-UI.command"
+            test -x "${DEST}/Launch-Kanam-UI.command"
           fi
           bash scripts/install.sh --dir "${DEST}" --from-repo . --upgrade --yes
           bash scripts/install.sh --dir "${DEST}" --uninstall --yes
@@ -87,11 +87,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $Dest = Join-Path $env:RUNNER_TEMP "shapeforge-studio-test"
+          $Dest = Join-Path $env:RUNNER_TEMP "kanam-studio-test"
           powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir $Dest -Yes
-          & (Join-Path $Dest "Launch-ShapeForge-UI.bat") --help | Out-Null
+          & (Join-Path $Dest "Launch-Kanam-UI.bat") --help | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & (Join-Path $Dest "shapeforge.bat") --help | Out-Null
+          & (Join-Path $Dest "kanam.bat") --help | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir $Dest -Upgrade -Yes
           powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir $Dest -Uninstall -Yes

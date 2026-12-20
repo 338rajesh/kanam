@@ -7,17 +7,17 @@ import numpy as np
 import pytest
 import yaml
 
-from shapeforge.cell import (
+from kanam.cell import (
     Cell,
     CellDomain2D,
     Inclusions2D,
     initialise_shapes_2d,
 )
-from shapeforge.config import ShapeConfig, ShapeForgeConfig
-from shapeforge.main import generate_cell_2d
-from shapeforge.overlap_optim import CellShapes2DOverlap
-from shapeforge.plotter import CellPlotter
-from shapeforge.registry import ShapeRegistry
+from kanam.config import ShapeConfig, KanamConfig
+from kanam.main import generate_cell_2d
+from kanam.overlap_optim import CellShapes2DOverlap
+from kanam.plotter import CellPlotter
+from kanam.registry import ShapeRegistry
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "custom_shapes.py"
 
@@ -113,7 +113,7 @@ def test_config_loading_with_custom_shapes(tmp_path):
     with open(cfg_file, "w") as f:
         yaml.dump(config_dict, f)
 
-    cfg = ShapeForgeConfig.from_(cfg_file)
+    cfg = KanamConfig.from_(cfg_file)
     assert ShapeRegistry.has("stadium")
     assert cfg.shapes[0].name == "stadium"
     assert cfg.custom_shapes == (str(FIXTURE_PATH),)

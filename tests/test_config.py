@@ -1,15 +1,15 @@
 import pytest
 
-from shapeforge.config import (
+from kanam.config import (
     DomainConfig,
     ExportConfig,
     MetadataConfig,
     PackingConfig,
     ShapeConfig,
-    ShapeForgeConfig,
+    KanamConfig,
     SolverConfig,
 )
-from shapeforge.utils import DistributionSpec
+from kanam.utils import DistributionSpec
 
 
 def test_metadata_config():
@@ -189,7 +189,7 @@ def test_export_config(tmp_path):
         )
 
 
-def test_shapeforge_config_complete(tmp_path):
+def test_kanam_config_complete(tmp_path):
     cfg_dict = {
         "num_cells": 2,
         "metadata": {"title": "full", "rng_seed": 1, "log_level": "debug"},
@@ -226,7 +226,7 @@ def test_shapeforge_config_complete(tmp_path):
             "dpi": 72,
         },
     }
-    cfg = ShapeForgeConfig.from_(cfg_dict)
+    cfg = KanamConfig.from_(cfg_dict)
     assert cfg.num_cells == 2
     assert len(cfg.shapes) == 2
 
@@ -235,8 +235,8 @@ def test_shapeforge_config_complete(tmp_path):
     with pytest.raises(
         ValueError, match="Total shape volume fraction must not exceed 1.0"
     ):
-        ShapeForgeConfig.from_dict(cfg_dict)
+        KanamConfig.from_dict(cfg_dict)
 
     # Invalid source type
     with pytest.raises(TypeError):
-        ShapeForgeConfig.from_(12345)
+        KanamConfig.from_(12345)

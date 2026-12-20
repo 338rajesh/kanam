@@ -2,8 +2,8 @@ import pstats
 from pathlib import Path
 
 import pytest
-from shapeforge.main import build_parser
-from shapeforge.profiler import Profiler, profile_function
+from kanam.main import build_parser
+from kanam.profiler import Profiler, profile_function
 
 
 def test_profiler_context_manager(tmp_path: Path):
@@ -24,7 +24,7 @@ def test_profiler_context_manager(tmp_path: Path):
     assert prof_file.exists()
     assert prof_file.stat().st_size > 0
     assert text_file.exists()
-    assert "ShapeForge Performance Profile" in text_file.read_text()
+    assert "Kanam Performance Profile" in text_file.read_text()
 
     # Verify that the dumped stats can be loaded by standard pstats
     loaded_stats = pstats.Stats(str(prof_file))
@@ -37,7 +37,7 @@ def test_profiler_get_summary():
         _ = [x**2 for x in range(5000)]
 
     summary = prof.get_summary(top_n=5, sort_by="time")
-    assert "ShapeForge Performance Profile" in summary
+    assert "Kanam Performance Profile" in summary
     assert "Interactive Visualization Tips" in summary
     assert "SnakeViz" in summary
 

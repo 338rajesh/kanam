@@ -1,12 +1,12 @@
-# ShapeForge
+# Kanam
 
-[![CI](https://github.com/338rajesh/shapeforge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/338rajesh/shapeforge/actions/workflows/ci.yml)
+[![CI](https://github.com/338rajesh/kanam/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/338rajesh/kanam/actions/workflows/ci.yml)
 [![Python 3.14+](https://img.shields.io/badge/python-3.14+-blue.svg)](https://www.python.org/downloads/)
-[![Documentation Status](https://readthedocs.org/projects/shapeforge/badge/?version=latest)](https://shapeforge.readthedocs.io/en/latest/?badge=latest)
-[![codecov](https://codecov.io/gh/338rajesh/shapeforge/graph/badge.svg)](https://codecov.io/gh/338rajesh/shapeforge)
+[![Documentation Status](https://readthedocs.org/projects/kanam/badge/?version=latest)](https://kanam.readthedocs.io/en/latest/?badge=latest)
+[![codecov](https://codecov.io/gh/338rajesh/kanam/graph/badge.svg)](https://codecov.io/gh/338rajesh/kanam)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![PyPI Version](https://img.shields.io/pypi/v/shapeforge.svg?logo=pypi&logoColor=white)](https://pypi.org/project/shapeforge/)
-	[![Downloads](https://img.shields.io/pypi/dm/shapeforge.svg)](https://pypi.org/project/shapeforge/)
+[![PyPI Version](https://img.shields.io/pypi/v/kanam.svg?logo=pypi&logoColor=white)](https://pypi.org/project/kanam/)
+	[![Downloads](https://img.shields.io/pypi/dm/kanam.svg)](https://pypi.org/project/kanam/)
 
 A high-performance Python package for generating 2D and 3D Representative Volume Elements (RVE) and unit cells containing geometric inclusions following specified size, orientation, and spatial distributions.
 
@@ -35,29 +35,29 @@ Run a single script that provisions Python 3.14 + a self-contained environment (
 
 * **Linux / macOS:**
   ```bash
-  # Install (prompts for directory if --dir is omitted; defaults to ~/shapeforge-studio)
-  bash scripts/install.sh --dir ~/shapeforge-studio
+  # Install (prompts for directory if --dir is omitted; defaults to ~/kanam-studio)
+  bash scripts/install.sh --dir ~/kanam-studio
 
-  # Launch the browser studio (double-click Launch-ShapeForge-UI.command on macOS)
-  ~/shapeforge-studio/launch-shapeforge-ui.sh
+  # Launch the browser studio (double-click Launch-Kanam-UI.command on macOS)
+  ~/kanam-studio/launch-kanam-ui.sh
 
   # Upgrade an existing installation in place
-  bash scripts/install.sh --dir ~/shapeforge-studio --upgrade
+  bash scripts/install.sh --dir ~/kanam-studio --upgrade
 
-  # Uninstall cleanly (verifies the .shapeforge-install marker before removing)
-  bash scripts/install.sh --dir ~/shapeforge-studio --uninstall
+  # Uninstall cleanly (verifies the .kanam-install marker before removing)
+  bash scripts/install.sh --dir ~/kanam-studio --uninstall
   ```
 * **Windows (PowerShell):**
   ```powershell
   # Install
-  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\shapeforge-studio"
-  # Launch: double-click Launch-ShapeForge-UI.bat inside that folder
+  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio"
+  # Launch: double-click Launch-Kanam-UI.bat inside that folder
 
   # Upgrade
-  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\shapeforge-studio" -Upgrade
+  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio" -Upgrade
 
-  # Uninstall cleanly (verifies the .shapeforge-install marker before removing)
-  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\shapeforge-studio" -Uninstall
+  # Uninstall cleanly (verifies the .kanam-install marker before removing)
+  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio" -Uninstall
   ```
 
 *(Because everything lives inside the chosen directory, deleting that folder manually also removes the installation completely without affecting any system Python.)*
@@ -65,17 +65,17 @@ Run a single script that provisions Python 3.14 + a self-contained environment (
 ### Option B: Standard `pip` or `uv`
 
 ```bash
-pip install shapeforge
+pip install kanam
 # Optional interactive web studio & 3D PyVista visualization:
-pip install "shapeforge[ui]"      # Trame studio + PyVista
-pip install "shapeforge[viz3d]"   # PyVista 3D rendering/mesh export only
+pip install "kanam[ui]"      # Trame studio + PyVista
+pip install "kanam[viz3d]"   # PyVista 3D rendering/mesh export only
 ```
 
 Or for development with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-git clone https://github.com/338rajesh/shapeforge.git
-cd shapeforge
+git clone https://github.com/338rajesh/kanam.git
+cd kanam
 uv sync
 ```
 
@@ -89,21 +89,21 @@ Run cell generation directly from a YAML configuration file:
 
 ```bash
 # Generate RVE with default configuration
-shapeforge demo/config.yaml
+kanam demo/config.yaml
 
 # Run with verbose info/debug logging
-shapeforge demo/config.yaml --log debug
+kanam demo/config.yaml --log debug
 
 # Profile execution to find bottlenecks
-shapeforge demo/config.yaml --profile --profile-sort cumulative --profile-lines 25
+kanam demo/config.yaml --profile --profile-sort cumulative --profile-lines 25
 ```
 
 ### 2. Python API
 
 ```python
 from pathlib import Path
-from shapeforge.main import generate_cell_2d
-from shapeforge.cell import Cell
+from kanam.main import generate_cell_2d
+from kanam.cell import Cell
 
 # Generate cells using a configuration file or mapping
 cells = generate_cell_2d("demo/config.yaml")
@@ -132,7 +132,7 @@ final_cell.plot(
 
 - **2D & 3D Geometric Inclusions**:
   - 2D: Built-in `Circle` and `Ellipse` (via `gbox`), plus arbitrary user-defined `gbox.Shape2D` subclasses.
-  - 3D: Built-in `Sphere` and extensible `shapeforge.Shape3D` subclasses inside `cuboid` domains.
+  - 3D: Built-in `Sphere` and extensible `kanam.Shape3D` subclasses inside `cuboid` domains.
   - Constant or statistical parameter distributions via `scipy.stats` (including `scale=0.0` for monodisperse cases).
 - **High-Performance Overlap Optimization**:
   - Vectorized broad-phase queries with `scipy.spatial.cKDTree` and exact analytical gradients (`5dof` default for spheres and axisymmetric inclusions along local $Z$, or `6dof` full Euler XYZ kinematics for arbitrary non-axisymmetric shapes).
@@ -141,7 +141,7 @@ final_cell.plot(
   - Spatial point initialization with `uniform` random sampling, **Latin Hypercube Sampling (`lhs`)**, or **Sobol low-discrepancy sequences (`sobol`)** via `scipy.stats.qmc`.
 - **Exact Volume Fraction Bounds**:
   - Option to dynamically scale domain bounds (`packing.adjust_bounds_to_exact_vf`) to achieve exact target volume fractions.
-- **Interactive Web Studio (`shapeforge-ui`) & PyVista 3D Viewing**:
+- **Interactive Web Studio (`kanam-ui`) & PyVista 3D Viewing**:
   - Launch a Trame + Vuetify 3 browser studio for live YAML validation, 2D/3D presets, real-time NM-SPG progress/cancellation, interactive PyVista 3D rendering, **2D-to-3D extrusion with custom thickness**, and single/ZIP exports.
 - **Config-Driven Multi-Format Export**:
   - Raster/vector images: `.png`, `.jpg`, `.pdf` with customizable dimensions, DPI, background, and facecolor (Matplotlib for 2D, PyVista off-screen for 3D).
@@ -157,17 +157,17 @@ final_cell.plot(
 
 ## Configuration File Structure
 
-ShapeForge is completely driven by declarative YAML configuration files:
+Kanam is completely driven by declarative YAML configuration files:
 
 ```yaml
 # ============================================================================
-# ShapeForge Configuration
+# Kanam Configuration
 # ============================================================================
 
 num_cells: 1
 
 metadata:
-  title: shapeforge-demo
+  title: kanam-demo
   rng_seed: 42
   log_level: info        # debug | info | warning | error
 
@@ -220,7 +220,7 @@ export:
 
 ## User-Defined Custom Shapes
 
-ShapeForge supports user-defined shapes beyond the built-in `Circle` and `Ellipse` from `gbox`. Users can implement custom 2D particles by subclassing `gbox.Shape2D` in a standalone Python file.
+Kanam supports user-defined shapes beyond the built-in `Circle` and `Ellipse` from `gbox`. Users can implement custom 2D particles by subclassing `gbox.Shape2D` in a standalone Python file.
 
 ### 1. Defining a Custom Shape
 
@@ -234,7 +234,7 @@ A custom shape needs:
 ```python
 import numpy as np
 import gbox as gb
-from shapeforge import register_shape
+from kanam import register_shape
 
 @register_shape("stadium")
 class Stadium(gb.Shape2D):
@@ -281,32 +281,32 @@ shapes:
 Or pass via the CLI flag:
 
 ```bash
-shapeforge config.yaml --custom-shapes shapes/my_custom_shapes.py
+kanam config.yaml --custom-shapes shapes/my_custom_shapes.py
 ```
 
 ---
 
-## Interactive Web Studio (`shapeforge-ui`)
+## Interactive Web Studio (`kanam-ui`)
 
 Launch the Trame + Vuetify 3 browser studio for interactive 2D/3D RVE generation, live YAML editing and validation, PyVista 3D inspection (with matrix opacity, bounding-box clipping, planar slicing, and fullscreen mode), 2D-to-3D extrusion, and multi-format export:
 
 ```bash
-shapeforge-ui
+kanam-ui
 ```
 
 ### UI Screenshots
 
 **Home — Feature Overview & Quick-Start Presets**
 
-![ShapeForge Studio Home](docs/_static/ui/HomeSF.png)
+![Kanam Studio Home](docs/_static/ui/HomeSF.png)
 
 **Generate Studio — Live YAML Editor & Interactive 3D PyVista Viewport**
 
-![ShapeForge Generate Studio](docs/_static/ui/GenerationSF.png)
+![Kanam Generate Studio](docs/_static/ui/GenerationSF.png)
 
 **Cell Inspector — Saved RVE Metrics, Planar Slicing & Mesh Export**
 
-![ShapeForge Cell Inspector](docs/_static/ui/InspectorSF.png)
+![Kanam Cell Inspector](docs/_static/ui/InspectorSF.png)
 
 ---
 
@@ -344,14 +344,14 @@ A **Cell** consists of:
 
 ## Profiling & Performance Diagnostics
 
-ShapeForge includes an integrated profiler. You can profile any generation run to analyze runtime hotspots:
+Kanam includes an integrated profiler. You can profile any generation run to analyze runtime hotspots:
 
 ```bash
 # Profile and display the top 20 cumulative time hotspots
-shapeforge demo/config.yaml --profile --profile-sort cumulative --profile-lines 20
+kanam demo/config.yaml --profile --profile-sort cumulative --profile-lines 20
 
 # Visualize binary profile with SnakeViz
-snakeviz scratch/outputs/test_1/shapeforge.prof
+snakeviz scratch/outputs/test_1/kanam.prof
 ```
 
 ---

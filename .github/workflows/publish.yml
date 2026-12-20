@@ -1,0 +1,50 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      - "v[0-9]*.[0-9]*.[0-9]*"
+
+jobs:
+  pypi-publish:
+    name: Build and publish to PyPI
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "latest"
+
+      - name: Verify tag matches pyproject.toml version
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, tomllib
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?", tag):
+              sys.exit(f"Invalid release tag format '{tag}' (expected e.g. 'v0.1.0').")
+
+          with open("pyproject.toml", "rb") as f:
+              pkg_version = tomllib.load(f)["project"]["version"]
+
+          tag_version = tag.removeprefix("v")
+          if tag_version != pkg_version:
+              sys.exit(
+                  f"Tag version '{tag_version}' does not match pyproject.toml version '{pkg_version}'."
+              )
+          print(f"Verified tag '{tag}' matches pyproject.toml version '{pkg_version}'.")
+          PY
+
+      - name: Build wheel and sdist
+        run: uv build
+
+      - name: Publish package distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

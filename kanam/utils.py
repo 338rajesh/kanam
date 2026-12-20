@@ -1,5 +1,5 @@
 """
-Utility functions and distribution helpers for ShapeForge.
+Utility functions and distribution helpers for Kanam.
 ==========================================================
 
 Provides statistical distribution specifications, random sampling wrappers

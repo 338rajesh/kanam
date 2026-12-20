@@ -1,5 +1,5 @@
 """
-Built-in Demo Presets and Reference Links for the ShapeForge UI.
+Built-in Demo Presets and Reference Links for the Kanam UI.
 ================================================================
 
 Provides self-contained YAML presets and reference URLs displayed on the
@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-DOCS_URL: str = "https://shapeforge.readthedocs.io"
-REPO_URL: str = "https://github.com/338rajesh/shapeforge"
+DOCS_URL: str = "https://kanam.readthedocs.io"
+REPO_URL: str = "https://github.com/338rajesh/kanam"
 
 _CSHAPE_PYTHON_CODE = '''from __future__ import annotations
 
@@ -20,7 +20,7 @@ from typing import Self
 import gbox as gb
 import numpy as np
 
-from shapeforge import register_shape
+from kanam import register_shape
 
 
 @register_shape("cshape")
