@@ -63,5 +63,5 @@ kanam = "kanam.main:main"
 kanam-ui = "kanam.ui:main"
 
 [tool.setuptools.packages.find]
-# exclude any top-level dirs that should not be packaged (e.g. scratch)
-exclude = ["scratch", ".venv", ".git", "__pycache__", "build", "dist"]
+include = ["kanam*"]
+exclude = ["scratch*", ".venv*", ".git*", "__pycache__", "build*", "dist*"]
