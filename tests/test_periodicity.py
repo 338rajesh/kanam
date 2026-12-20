@@ -5,7 +5,7 @@ import gbox as gb
 import numpy as np
 import pytest
 
-from shapeforge.cell import (
+from kanam.cell import (
     Cell,
     CellDomain2D,
     Inclusions2D,
@@ -13,8 +13,8 @@ from shapeforge.cell import (
     generate_periodic_copies,
     shape_intersects_bounds,
 )
-from shapeforge.main import generate_cell_2d
-from shapeforge.overlap_optim import CellShapes2DOverlap
+from kanam.main import generate_cell_2d
+from kanam.overlap_optim import CellShapes2DOverlap
 
 
 # ============================================================================

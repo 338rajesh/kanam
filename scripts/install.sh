@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# ShapeForge Guided Installer (Linux & macOS)
+# Kanam Guided Installer (Linux & macOS)
 # ==============================================================================
-# Creates a self-contained ShapeForge installation (Python 3.14 + virtual
+# Creates a self-contained Kanam installation (Python 3.14 + virtual
 # environment + UI dependencies powered by `uv`) inside a chosen directory and
-# generates a ready-to-run browser launcher script (`launch-shapeforge-ui.sh`).
+# generates a ready-to-run browser launcher script (`launch-kanam-ui.sh`).
 #
 # Usage:
 #   bash scripts/install.sh [OPTIONS]
 #
 # Options:
-#   --dir PATH         Installation directory (default: $HOME/shapeforge-studio)
+#   --dir PATH         Installation directory (default: $HOME/kanam-studio)
 #   --source SPEC      Package spec or local path to install
 #   --from-repo [PATH] Install from local repository checkout with [ui] extras
-#   --pypi             Install shapeforge[ui] from PyPI (even inside a checkout)
-#   --upgrade          Upgrade ShapeForge packages in an existing installation
-#   --uninstall        Remove a ShapeForge installation created by this script
-#   --launch           Launch ShapeForge Studio immediately after installation
+#   --pypi             Install kanam[ui] from PyPI (even inside a checkout)
+#   --upgrade          Upgrade Kanam packages in an existing installation
+#   --uninstall        Remove a Kanam installation created by this script
+#   --launch           Launch Kanam Studio immediately after installation
 #   -y, --yes          Non-interactive mode (accept defaults without prompting)
 #   -h, --help         Show this help message and exit
 # ==============================================================================
 
 set -euo pipefail
 
-DEFAULT_DIR="${HOME}/shapeforge-studio"
+DEFAULT_DIR="${HOME}/kanam-studio"
 INSTALL_DIR=""
 PACKAGE_SPEC=""
 FORCE_PYPI=0
@@ -40,15 +40,15 @@ print_help() {
 }
 
 log_info() {
-    printf '[shapeforge-install] %s\n' "$*"
+    printf '[kanam-install] %s\n' "$*"
 }
 
 log_warn() {
-    printf '[shapeforge-install] WARNING: %s\n' "$*" >&2
+    printf '[kanam-install] WARNING: %s\n' "$*" >&2
 }
 
 log_err() {
-    printf '[shapeforge-install] ERROR: %s\n' "$*" >&2
+    printf '[kanam-install] ERROR: %s\n' "$*" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -136,13 +136,13 @@ elif [[ "${INSTALL_DIR}" != /* ]]; then
 fi
 
 if [[ "${UNINSTALL}" -eq 1 ]]; then
-    MARKER="${INSTALL_DIR}/.shapeforge-install"
+    MARKER="${INSTALL_DIR}/.kanam-install"
     if [[ ! -f "${MARKER}" ]]; then
-        log_err "Refusing to remove '${INSTALL_DIR}': '.shapeforge-install' marker not found."
+        log_err "Refusing to remove '${INSTALL_DIR}': '.kanam-install' marker not found."
         exit 1
     fi
     if [[ "${AUTO_YES}" -eq 0 && -t 0 ]]; then
-        printf "Remove ShapeForge installation at '%s'? [y/N]: " "${INSTALL_DIR}"
+        printf "Remove Kanam installation at '%s'? [y/N]: " "${INSTALL_DIR}"
         read -r confirm || true
         if [[ ! "${confirm}" =~ ^[Yy]$ ]]; then
             log_info "Uninstall cancelled."
@@ -157,10 +157,10 @@ fi
 # Determine package spec if not explicitly given
 if [[ -z "${PACKAGE_SPEC}" ]]; then
     if [[ "${FORCE_PYPI}" -eq 0 && -n "${CANDIDATE_REPO}" && -f "${CANDIDATE_REPO}/pyproject.toml" ]] \
-       && grep -q 'name = "shapeforge"' "${CANDIDATE_REPO}/pyproject.toml" 2>/dev/null; then
+       && grep -q 'name = "kanam"' "${CANDIDATE_REPO}/pyproject.toml" 2>/dev/null; then
         PACKAGE_SPEC="${CANDIDATE_REPO}[ui]"
     else
-        PACKAGE_SPEC="shapeforge[ui]"
+        PACKAGE_SPEC="kanam[ui]"
     fi
 fi
 
@@ -228,7 +228,7 @@ fi
 
 VENV_PY="${VENV_DIR}/bin/python"
 
-log_info "Installing ShapeForge + Web UI dependencies (this may download ~300-500 MB on first run)..."
+log_info "Installing Kanam + Web UI dependencies (this may download ~300-500 MB on first run)..."
 if [[ "${UPGRADE}" -eq 1 ]]; then
     "${UV_BIN}" pip install --python "${VENV_PY}" --upgrade "${PACKAGE_SPEC}"
 else
@@ -236,42 +236,42 @@ else
 fi
 
 # Write marker & launcher scripts
-cat > "${INSTALL_DIR}/.shapeforge-install" <<EOF
+cat > "${INSTALL_DIR}/.kanam-install" <<EOF
 install_dir=${INSTALL_DIR}
 package_spec=${PACKAGE_SPEC}
 python_version=$("${VENV_PY}" -c 'import sys; print(sys.version.split()[0])')
 EOF
 
-LAUNCHER="${INSTALL_DIR}/launch-shapeforge-ui.sh"
+LAUNCHER="${INSTALL_DIR}/launch-kanam-ui.sh"
 cat > "${LAUNCHER}" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "${SCRIPT_DIR}/.venv/bin/shapeforge-ui" "$@"
+exec "${SCRIPT_DIR}/.venv/bin/kanam-ui" "$@"
 EOF
 chmod +x "${LAUNCHER}"
 
-CLI_WRAPPER="${INSTALL_DIR}/shapeforge"
+CLI_WRAPPER="${INSTALL_DIR}/kanam"
 cat > "${CLI_WRAPPER}" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "${SCRIPT_DIR}/.venv/bin/shapeforge" "$@"
+exec "${SCRIPT_DIR}/.venv/bin/kanam" "$@"
 EOF
 chmod +x "${CLI_WRAPPER}"
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    MAC_LAUNCHER="${INSTALL_DIR}/Launch-ShapeForge-UI.command"
+    MAC_LAUNCHER="${INSTALL_DIR}/Launch-Kanam-UI.command"
     cat > "${MAC_LAUNCHER}" <<'EOF'
 #!/usr/bin/env bash
 cd "$(dirname "$0")" || exit 1
-./launch-shapeforge-ui.sh
+./launch-kanam-ui.sh
 EOF
     chmod +x "${MAC_LAUNCHER}"
 fi
 
 cat > "${INSTALL_DIR}/README.txt" <<EOF
-ShapeForge Studio Installation
+Kanam Studio Installation
 ==============================
 
 Installed in: ${INSTALL_DIR}
@@ -280,7 +280,7 @@ Installed in: ${INSTALL_DIR}
    ${LAUNCHER}
    (Pass '--server --port 8080' if running headless on a remote machine.)
 
-2. Run the ShapeForge CLI:
+2. Run the Kanam CLI:
    ${CLI_WRAPPER} path/to/config.yaml
 
 3. Uninstall cleanly:
@@ -288,7 +288,7 @@ Installed in: ${INSTALL_DIR}
 EOF
 
 log_info "Installation complete!"
-log_info "Start ShapeForge UI in your browser with:"
+log_info "Start Kanam UI in your browser with:"
 log_info "  ${LAUNCHER}"
 
 if [[ "${LAUNCH_AFTER}" -eq 1 ]]; then

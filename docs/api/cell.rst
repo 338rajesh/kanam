@@ -6,9 +6,9 @@ Cell & Inclusions Domain
 
 Spatial bounding domains, inclusion representations, and stochastic position sampling.
 
-.. currentmodule:: shapeforge.cell
+.. currentmodule:: kanam.cell
 
-.. automodule:: shapeforge.cell
+.. automodule:: kanam.cell
    :members:
    :undoc-members:
    :show-inheritance:

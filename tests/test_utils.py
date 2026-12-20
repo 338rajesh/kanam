@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 import yaml
 
-from shapeforge.optim import OptimisationResult
-from shapeforge.utils import (
+from kanam.optim import OptimisationResult
+from kanam.utils import (
     DistributionSampler,
     DistributionSpec,
     _load_dict,

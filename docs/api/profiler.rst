@@ -6,9 +6,9 @@ Profiling & Performance Diagnostics
 
 Deterministic cProfile instrumentation, console report tables, and binary stats exporters.
 
-.. currentmodule:: shapeforge.profiler
+.. currentmodule:: kanam.profiler
 
-.. automodule:: shapeforge.profiler
+.. automodule:: kanam.profiler
    :members:
    :undoc-members:
    :show-inheritance:

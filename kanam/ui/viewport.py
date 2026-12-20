@@ -1,5 +1,5 @@
 """
-Reusable Viewport Panel Components for the ShapeForge Trame UI.
+Reusable Viewport Panel Components for the Kanam Trame UI.
 ===============================================================
 
 Provides both the 2D Matplotlib/rasterized viewport panel and the interactive
@@ -494,7 +494,7 @@ def build_3d_viewport_placeholder() -> None:
         classes="my-2",
     ):
         html.Div(
-            "Install optional PyVista dependencies (`pip install \"shapeforge[viz3d]\" "
+            "Install optional PyVista dependencies (`pip install \"kanam[viz3d]\" "
             "trame-pyvista`) to enable interactive 3D RVE rendering.",
             classes="text-body-2",
         )

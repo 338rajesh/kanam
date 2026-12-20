@@ -10,7 +10,7 @@ import numpy as np
 from gbox.core.points import Point2D
 from gbox.core.utils import Angle, Bounds2DRectangular, Validator
 
-from shapeforge.registry import register_shape
+from kanam.registry import register_shape
 
 
 @register_shape("stadium")

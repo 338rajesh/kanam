@@ -1,9 +1,9 @@
 """
-Interactive Web UI Subpackage for ShapeForge.
+Interactive Web UI Subpackage for Kanam.
 =============================================
 
 Provides a browser-based Trame + Vuetify 3 studio launched via the
-``shapeforge-ui`` console script. Designed around three coordinated views:
+``kanam-ui`` console script. Designed around three coordinated views:
 
 1. **Home**: Feature guide, built-in 2D/3D quick-start presets, and documentation links.
 2. **Generate Studio**: YAML configuration editor (upload/download/live validation),
@@ -21,7 +21,7 @@ Install the optional UI dependencies before launching:
 
 .. code-block:: bash
 
-   pip install "shapeforge[ui]"
+   pip install "kanam[ui]"
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from typing import Any
 
 def main(**kwargs: Any) -> None:
     """
-    Launch the ShapeForge Trame web interface.
+    Launch the Kanam Trame web interface.
 
     Parameters
     ----------
@@ -51,14 +51,14 @@ def main(**kwargs: Any) -> None:
 
     .. code-block:: bash
 
-       shapeforge-ui --port 8080
+       kanam-ui --port 8080
     """
     try:
         from .app import main as _run_app
     except ModuleNotFoundError as exc:
         raise ImportError(
-            "ShapeForge UI dependencies are not installed. "
-            'Install them with: pip install "shapeforge[ui]"'
+            "Kanam UI dependencies are not installed. "
+            'Install them with: pip install "kanam[ui]"'
         ) from exc
     _run_app(**kwargs)
 

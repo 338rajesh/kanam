@@ -1,5 +1,5 @@
 """
-Profiling utilities for ShapeForge.
+Profiling utilities for Kanam.
 ===================================
 
 Provides deterministic ``cProfile`` and ``pstats`` instrumentation, formatted terminal
@@ -60,7 +60,7 @@ class Profiler:
 
     Examples
     --------
-    >>> from shapeforge.profiler import Profiler
+    >>> from kanam.profiler import Profiler
     >>> with Profiler(top_n=5, print_summary=False) as prof:
     ...     total = sum(i**2 for i in range(10000))
     >>> prof.stats is not None
@@ -228,7 +228,7 @@ class Profiler:
 
         header = [
             "=" * 80,
-            f"{'ShapeForge Performance Profile':^80}",
+            f"{'Kanam Performance Profile':^80}",
             "=" * 80,
             f" Total Duration : {total_tt:8.4f} seconds",
             f" Function Calls : {total_calls:,} calls",
@@ -294,7 +294,7 @@ def profile_function(
 
     Examples
     --------
-    >>> from shapeforge.profiler import profile_function
+    >>> from kanam.profiler import profile_function
     >>> @profile_function(top_n=5, print_summary=False)
     ... def compute():
     ...     return sum(i for i in range(1000))

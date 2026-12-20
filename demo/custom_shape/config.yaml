@@ -1,5 +1,5 @@
 # ============================================================================
-# ShapeForge Configuration File
+# Kanam Configuration File
 # Standard Unit System: Metric (e.g., mm for lengths) or Dimensionless
 # ============================================================================
 
@@ -8,7 +8,7 @@
 # ----------------------------------------------------------------------------
 num_cells: 2
 metadata:
-  title: shapeforge-demo
+  title: kanam-demo
   rng_seed: 5
   log_level: info
 

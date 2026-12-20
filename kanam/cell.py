@@ -214,7 +214,7 @@ class CellDomain2D(CellDomain):
 
     Examples
     --------
-    >>> from shapeforge.cell import CellDomain2D
+    >>> from kanam.cell import CellDomain2D
     >>> domain = CellDomain2D([0.0, 0.0, 10.0, 10.0])
     >>> domain.area
     100.0
@@ -563,7 +563,7 @@ class Inclusions2D(Inclusions):
     Examples
     --------
     >>> import gbox as gb
-    >>> from shapeforge.cell import Inclusions2D
+    >>> from kanam.cell import Inclusions2D
     >>> inclusions = Inclusions2D([gb.Circle(1.0), gb.Circle(2.0)])
     >>> len(inclusions)
     2
@@ -989,12 +989,12 @@ class Inclusion2DSampler:
     Parameters
     ----------
     shape : str or type[gb.Shape2D]
-        Shape identifier string or class type registered in :class:`~shapeforge.registry.ShapeRegistry`.
+        Shape identifier string or class type registered in :class:`~kanam.registry.ShapeRegistry`.
     pos_sampler : PositionSampler2D
         Spatial position and orientation sampler.
     size_samplers : dict[str, float | DistributionSampler]
         Dictionary mapping geometric parameter names (e.g. ``'radius'``) to
-        constant floats or :class:`~shapeforge.utils.DistributionSampler` instances.
+        constant floats or :class:`~kanam.utils.DistributionSampler` instances.
 
     Raises
     ------
@@ -1291,7 +1291,7 @@ class Cell:
     Examples
     --------
     >>> import gbox as gb
-    >>> from shapeforge.cell import Cell, CellDomain2D, Inclusions2D
+    >>> from kanam.cell import Cell, CellDomain2D, Inclusions2D
     >>> domain = CellDomain2D([0, 0, 10, 10])
     >>> inclusions = Inclusions2D([gb.Circle(1.0, centre=[5, 5])])
     >>> cell = Cell(domain, inclusions)
@@ -1624,7 +1624,7 @@ class Cell:
             File path where the rendered figure should be saved (e.g. ``'cell.png'``).
             If None, image is not saved to disk.
         **kwargs : Any
-            Plotting keyword arguments forwarded to :class:`~shapeforge.plotter.CellPlotter`
+            Plotting keyword arguments forwarded to :class:`~kanam.plotter.CellPlotter`
             (e.g., ``size``, ``background``, ``foreground``, ``dpi``).
 
         Returns

@@ -4,15 +4,15 @@
 Top-Level Package
 =================
 
-The root ``shapeforge`` namespace exposes the primary user-facing convenience exports:
-:class:`~shapeforge.cell.Cell`, :class:`~shapeforge.cell.CellDomain2D`,
-:class:`~shapeforge.cell_3d.CellDomain3D`, :class:`~shapeforge.shapes_3d.Bounds3DCuboid`,
-:class:`~shapeforge.shapes_3d.Shape3D`, :class:`~shapeforge.shapes_3d.Sphere`,
-:func:`~shapeforge.main.generate_cell`, :func:`~shapeforge.main.generate_cell_2d`,
-:func:`~shapeforge.main.generate_cell_3d`, :class:`~shapeforge.plotter.CellPlotter`,
-:class:`~shapeforge.plotter.CellPlotter3D`, and :class:`~shapeforge.config.ShapeForgeConfig`.
+The root ``kanam`` namespace exposes the primary user-facing convenience exports:
+:class:`~kanam.cell.Cell`, :class:`~kanam.cell.CellDomain2D`,
+:class:`~kanam.cell_3d.CellDomain3D`, :class:`~kanam.shapes_3d.Bounds3DCuboid`,
+:class:`~kanam.shapes_3d.Shape3D`, :class:`~kanam.shapes_3d.Sphere`,
+:func:`~kanam.main.generate_cell`, :func:`~kanam.main.generate_cell_2d`,
+:func:`~kanam.main.generate_cell_3d`, :class:`~kanam.plotter.CellPlotter`,
+:class:`~kanam.plotter.CellPlotter3D`, and :class:`~kanam.config.KanamConfig`.
 
-.. automodule:: shapeforge
+.. automodule:: kanam
    :members:
    :undoc-members:
    :show-inheritance:

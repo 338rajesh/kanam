@@ -6,9 +6,9 @@
 
 3D cuboid domains, inclusion collections, QMC/stochastic samplers, and 26-neighbor periodic boundary utilities.
 
-.. currentmodule:: shapeforge.cell_3d
+.. currentmodule:: kanam.cell_3d
 
-.. automodule:: shapeforge.cell_3d
+.. automodule:: kanam.cell_3d
    :members:
    :undoc-members:
    :show-inheritance:

@@ -2,9 +2,9 @@ import gbox as gb
 import numpy as np
 import pytest
 
-from shapeforge.cell import CellDomain2D, Inclusions2D
-from shapeforge.optim import OptimisationProblem
-from shapeforge.overlap_optim import CellShapes2DOverlap, ShapesOverlap
+from kanam.cell import CellDomain2D, Inclusions2D
+from kanam.optim import OptimisationProblem
+from kanam.overlap_optim import CellShapes2DOverlap, ShapesOverlap
 
 
 def test_optimisation_problem_base():

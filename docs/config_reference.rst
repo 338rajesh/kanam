@@ -4,12 +4,12 @@
 Config File Reference
 ======================
 
-ShapeForge uses YAML (or JSON) configuration files to describe all parameters of a unit cell generation run. This document provides a complete specification for all configuration sections, keys, allowed values, and statistical distributions.
+Kanam uses YAML (or JSON) configuration files to describe all parameters of a unit cell generation run. This document provides a complete specification for all configuration sections, keys, allowed values, and statistical distributions.
 
 Top-Level Structure
 ===================
 
-A ShapeForge configuration file is divided into seven main sections:
+A Kanam configuration file is divided into seven main sections:
 
 .. code-block:: yaml
 
@@ -38,7 +38,7 @@ Specifies the number of independent, statistically equivalent unit cells to gene
 :Type: ``list[string]``
 :Default: ``[]``
 
-List of paths to Python source files defining custom subclasses of ``gbox.Shape2D`` or :class:`shapeforge.shapes_3d.Shape3D`. Paths can be absolute or relative to the directory containing the configuration file. Classes decorated with ``@register_shape`` or defining ``from_params`` will be loaded dynamically and made available under the ``shapes`` section.
+List of paths to Python source files defining custom subclasses of ``gbox.Shape2D`` or :class:`kanam.shapes_3d.Shape3D`. Paths can be absolute or relative to the directory containing the configuration file. Classes decorated with ``@register_shape`` or defining ``from_params`` will be loaded dynamically and made available under the ``shapes`` section.
 
 Example:
 

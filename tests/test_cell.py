@@ -2,7 +2,7 @@ import gbox as gb
 import numpy as np
 import pytest
 
-from shapeforge.cell import (
+from kanam.cell import (
     Cell,
     CellDomain2D,
     Inclusions2D,

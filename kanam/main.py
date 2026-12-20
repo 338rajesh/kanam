@@ -2,7 +2,7 @@
 Command-Line Interface (CLI) and high-level cell generation entry points.
 =========================================================================
 
-Provides the CLI executable ``shapeforge`` and the primary Python API function
+Provides the CLI executable ``kanam`` and the primary Python API function
 :func:`generate_cell_2d`. Coordinates configuration parsing, custom shape loading,
 spatial domain construction, inclusion sampling, NM-SPG overlap resolution,
 periodic boundary wrapping, image plotting, and file exports.
@@ -28,7 +28,7 @@ from .cell import (
     initialise_shapes_2d,
     initialise_shapes_3d,
 )
-from .config import ShapeForgeConfig
+from .config import KanamConfig
 from .optim import OptimisationResult
 from .overlap_optim import CellShapes2DOverlap, CellShapes3DOverlap
 from .shapes_3d import Bounds3DCuboid
@@ -67,7 +67,7 @@ class CellGenerationRecord:
 
 
 def _generate_cells_core(
-    cfg: ShapeForgeConfig,
+    cfg: KanamConfig,
     *,
     export_files: bool = True,
     p_bar: bool = True,
@@ -80,7 +80,7 @@ def _generate_cells_core(
 
     Parameters
     ----------
-    cfg : ShapeForgeConfig
+    cfg : KanamConfig
         Fully validated configuration object (2D or 3D).
     export_files : bool, optional
         Whether to write cell images, serialized data files, and convergence plots
@@ -373,7 +373,7 @@ def _prepare_run_config(
     *,
     custom_shapes: Sequence[str | Path] | None = None,
     log_level: str | None = None,
-) -> ShapeForgeConfig:
+) -> KanamConfig:
     """Load custom shapes, parse/validate config, and configure logging."""
     base_dir = (
         Path(config).parent.resolve()
@@ -391,10 +391,10 @@ def _prepare_run_config(
             ShapeRegistry.load_file(cs_path)
 
     config_dict = _load_dict(config)
-    cfg = ShapeForgeConfig.from_dict(config_dict, base_dir=base_dir)
+    cfg = KanamConfig.from_dict(config_dict, base_dir=base_dir)
 
     effective_log_level = (log_level or cfg.metadata.log_level).upper()
-    logging.getLogger("shapeforge").setLevel(effective_log_level)
+    logging.getLogger("kanam").setLevel(effective_log_level)
     logger.setLevel(effective_log_level)
     return cfg
 
@@ -464,7 +464,7 @@ def generate_cell_2d_detailed(
         from .profiler import Profiler
 
         if profile_output is None:
-            profile_output = Path(cfg.export.output_dir) / "shapeforge.prof"
+            profile_output = Path(cfg.export.output_dir) / "kanam.prof"
 
         with Profiler(
             output_path=profile_output,
@@ -489,7 +489,7 @@ def generate_cell_2d(
     """
     Generate 2D unit cells from a dictionary or configuration file.
 
-    This is the primary Python API entry point for ShapeForge. It loads the
+    This is the primary Python API entry point for Kanam. It loads the
     configuration, imports any declared custom shapes, initializes inclusion
     geometries, resolves spatial overlaps using the NM-SPG solver, enforces
     periodicity, exports plots/data, and optionally profiles the run.
@@ -507,7 +507,7 @@ def generate_cell_2d(
         Whether to profile the cell generation execution with cProfile (default: False).
     profile_output : str or Path, optional
         Destination path for the binary ``.prof`` file. If None, defaults to
-        ``<export.output_dir>/shapeforge.prof``.
+        ``<export.output_dir>/kanam.prof``.
     profile_lines : int, optional
         Number of bottleneck functions to display in the terminal summary (default: 25).
     profile_sort : {'cumulative', 'time', 'calls'}, optional
@@ -521,7 +521,7 @@ def generate_cell_2d(
 
     Examples
     --------
-    >>> from shapeforge import generate_cell_2d
+    >>> from kanam import generate_cell_2d
     >>> cells = generate_cell_2d("demo/custom_shape/config.yaml")
     >>> len(cells)
     2
@@ -558,7 +558,7 @@ def generate_cell_3d(
     """
     Generate 3D unit cells from a dictionary or configuration file.
 
-    Supports spherical inclusions and extensible :class:`~shapeforge.shapes_3d.Shape3D`
+    Supports spherical inclusions and extensible :class:`~kanam.shapes_3d.Shape3D`
     subclasses inside cuboid 3D domains with 26-neighbor periodic wrapping and
     5-DOF (default) or 6-DOF NM-SPG overlap minimization.
     """
@@ -579,7 +579,7 @@ generate_cell = generate_cell_2d
 
 def build_parser() -> argparse.ArgumentParser:
     """
-    Construct the command-line argument parser for the ShapeForge CLI.
+    Construct the command-line argument parser for the Kanam CLI.
 
     Returns
     -------
@@ -589,13 +589,13 @@ def build_parser() -> argparse.ArgumentParser:
     _log_levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
     parser = argparse.ArgumentParser(
-        prog="shapeforge",
-        description="ShapeForge: RVE and Unit Cell Generation Engine",
+        prog="kanam",
+        description="Kanam: RVE and Unit Cell Generation Engine",
     )
     parser.add_argument(
         "config_file",
         type=str,
-        help="Path to the YAML configuration file for ShapeForge.",
+        help="Path to the YAML configuration file for Kanam.",
     )
     parser.add_argument(
         "--log",
@@ -612,7 +612,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--profile-output",
         type=str,
         default=None,
-        help="Destination path for .prof profiling output file (default: <output_dir>/shapeforge.prof).",
+        help="Destination path for .prof profiling output file (default: <output_dir>/kanam.prof).",
     )
     parser.add_argument(
         "--profile-lines",
@@ -638,7 +638,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     """
-    Primary CLI command entry point for the ``shapeforge`` command.
+    Primary CLI command entry point for the ``kanam`` command.
 
     Parses command-line arguments and delegates to :func:`generate_cell_2d`.
     """

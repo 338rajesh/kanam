@@ -6,9 +6,9 @@ CLI & Orchestration
 
 CLI argument parser, workflow coordination, and file export pipelines.
 
-.. currentmodule:: shapeforge.main
+.. currentmodule:: kanam.main
 
-.. automodule:: shapeforge.main
+.. automodule:: kanam.main
    :members:
    :undoc-members:
    :show-inheritance:

@@ -6,9 +6,9 @@ Numerical Optimisation Engine
 
 General optimization abstractions and the Non-monotone Spectral Projected Gradient (:func:`nmspg`) solver.
 
-.. currentmodule:: shapeforge.optim
+.. currentmodule:: kanam.optim
 
-.. automodule:: shapeforge.optim
+.. automodule:: kanam.optim
    :members:
    :undoc-members:
    :show-inheritance:

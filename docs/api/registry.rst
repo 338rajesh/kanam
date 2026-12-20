@@ -4,11 +4,11 @@
 Shape Registry & Custom Shapes
 ==============================
 
-Global registry and dynamic Python module loader for extending ShapeForge with custom shapes.
+Global registry and dynamic Python module loader for extending Kanam with custom shapes.
 
-.. currentmodule:: shapeforge.registry
+.. currentmodule:: kanam.registry
 
-.. automodule:: shapeforge.registry
+.. automodule:: kanam.registry
    :members:
    :undoc-members:
    :show-inheritance:

@@ -1,5 +1,5 @@
 """
-3D Geometric Primitives, Bounds, and Shape Abstractions for ShapeForge.
+3D Geometric Primitives, Bounds, and Shape Abstractions for Kanam.
 ========================================================================
 
 Provides 3D cuboid domain bounds (:class:`Bounds3DCuboid`), 6-DOF pose
@@ -283,7 +283,7 @@ class Bounds3DCuboid(gb.Bounds):
 
 class Shape3D(ABC):
     """
-    Abstract base class for all 3D inclusions in ShapeForge.
+    Abstract base class for all 3D inclusions in Kanam.
 
     Designed so built-in spherical inclusions and future non-spherical
     inclusions (ellipsoids, cylinders, capsules, or user-defined custom shapes)

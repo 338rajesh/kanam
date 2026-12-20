@@ -1,5 +1,5 @@
 """
-Optimisation algorithms and problem abstractions for ShapeForge.
+Optimisation algorithms and problem abstractions for Kanam.
 =================================================================
 
 Provides the abstract base class :class:`OptimisationProblem`, the structured
