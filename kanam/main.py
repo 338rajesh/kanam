@@ -1180,6 +1180,10 @@ generate_cell = generate_cell_2d
 def build_parser() -> argparse.ArgumentParser:
     """
     Construct the command-line argument parser for the Kanam CLI.
+
+    Subcommands:
+    - ``kanam generate <config_file> [...]``
+    - ``kanam export <input_file> [...]``
     """
     _log_levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
@@ -1187,12 +1191,25 @@ def build_parser() -> argparse.ArgumentParser:
         prog="kanam",
         description="Kanam: RVE and Unit Cell Generation Engine",
     )
-    parser.add_argument(
+    subparsers = parser.add_subparsers(
+        dest="command",
+        required=True,
+        title="commands",
+    )
+
+    # ------------------------------------------------------------------
+    # kanam generate
+    # ------------------------------------------------------------------
+    gen_parser = subparsers.add_parser(
+        "generate",
+        help="Generate 2D/3D unit cells from a configuration file.",
+    )
+    gen_parser.add_argument(
         "config_file",
         type=str,
-        help="Path to the YAML configuration file for Kanam.",
+        help="Path to the YAML or JSON configuration file for Kanam.",
     )
-    parser.add_argument(
+    gen_parser.add_argument(
         "--workers",
         type=int,
         default=None,
@@ -1201,41 +1218,119 @@ def build_parser() -> argparse.ArgumentParser:
             "0 or -1 = all available CPUs)."
         ),
     )
-    parser.add_argument(
+    gen_parser.add_argument(
         "--log",
         default=None,
         choices=_log_levels + list(map(str.lower, _log_levels)),
         help="Set the logging level (default: from config metadata.log_level, or WARNING)",
     )
-    parser.add_argument(
+    gen_parser.add_argument(
         "--profile",
         action="store_true",
         help="Profile execution with cProfile to identify performance bottlenecks.",
     )
-    parser.add_argument(
+    gen_parser.add_argument(
         "--profile-output",
         type=str,
         default=None,
         help="Destination path for .prof profiling output file (default: <output_dir>/kanam.prof).",
     )
-    parser.add_argument(
+    gen_parser.add_argument(
         "--profile-lines",
         type=int,
         default=25,
         help="Number of hotspot lines to show in the console summary (default: 25).",
     )
-    parser.add_argument(
+    gen_parser.add_argument(
         "--profile-sort",
         type=str,
         choices=["cumulative", "time", "calls"],
         default="cumulative",
         help="Sort metric for the profiling summary (default: cumulative).",
     )
-    parser.add_argument(
+    gen_parser.add_argument(
         "--custom-shapes",
         nargs="*",
         default=None,
         help="Optional paths to Python files defining custom shapes to register.",
+    )
+
+    # ------------------------------------------------------------------
+    # kanam export
+    # ------------------------------------------------------------------
+    exp_parser = subparsers.add_parser(
+        "export",
+        help="Export raster image files from a bundled .npz or .npy batch archive.",
+    )
+    exp_parser.add_argument(
+        "input_file",
+        type=str,
+        help="Path to a bundled .npz or .npy batch image file.",
+    )
+    exp_parser.add_argument(
+        "-o",
+        "--output-dir",
+        type=str,
+        default=None,
+        help="Destination directory (default: <input_stem>_images next to input).",
+    )
+    exp_parser.add_argument(
+        "-f",
+        "--format",
+        dest="fmt",
+        type=str,
+        default="png",
+        choices=["png", "jpg", "jpeg", "webp"],
+        help="Output image format (default: png).",
+    )
+    exp_parser.add_argument(
+        "--prefix",
+        type=str,
+        default="cell",
+        help="Output filename prefix (default: cell).",
+    )
+    exp_parser.add_argument(
+        "--key",
+        type=str,
+        default="images",
+        help="Array key inside .npz archive (default: images).",
+    )
+    sel_group = exp_parser.add_mutually_exclusive_group()
+    sel_group.add_argument(
+        "--range",
+        dest="range_spec",
+        type=str,
+        default=None,
+        help="Python-style slice start:stop[:step] (e.g. 0:100 or 0:100:2).",
+    )
+    sel_group.add_argument(
+        "--indices",
+        type=str,
+        default=None,
+        help="Explicit comma-separated image indices (e.g. 0,5,42).",
+    )
+    exp_parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Thread count for parallel image encoding (default: 1; 0/-1 = all CPUs).",
+    )
+    exp_parser.add_argument(
+        "--compress-level",
+        type=int,
+        default=3,
+        help="PNG compression level 0-9 (default: 3).",
+    )
+    exp_parser.add_argument(
+        "--quality",
+        type=int,
+        default=95,
+        help="JPEG/WebP quality 1-100 (default: 95).",
+    )
+    exp_parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing image files in output directory.",
     )
     return parser
 
@@ -1246,13 +1341,51 @@ def main() -> None:
     """
     parser = build_parser()
     args = parser.parse_args()
-    generate_batch(
-        args.config_file,
-        custom_shapes=args.custom_shapes,
-        log_level=args.log,
-        num_workers=args.workers,
-        profile=args.profile,
-        profile_output=args.profile_output,
-        profile_lines=args.profile_lines,
-        profile_sort=args.profile_sort,
-    )
+    if args.command == "generate":
+        generate_batch(
+            args.config_file,
+            custom_shapes=args.custom_shapes,
+            log_level=args.log,
+            num_workers=args.workers,
+            profile=args.profile,
+            profile_output=args.profile_output,
+            profile_lines=args.profile_lines,
+            profile_sort=args.profile_sort,
+        )
+    elif args.command == "export":
+        from .batch import (
+            _inspect_batch_image_header,
+            export_batch_images,
+            parse_indices_spec,
+            parse_range_spec,
+        )
+
+        input_path = Path(args.input_file)
+        out_dir = (
+            Path(args.output_dir)
+            if args.output_dir is not None
+            else input_path.parent / f"{input_path.stem}_images"
+        )
+        indices: list[int] | None = None
+        if args.range_spec is not None or args.indices is not None:
+            n_total, _, _, _ = _inspect_batch_image_header(
+                input_path, key=args.key
+            )
+            if args.range_spec is not None:
+                indices = parse_range_spec(args.range_spec, n_total)
+            else:
+                indices = parse_indices_spec(args.indices, n_total)
+
+        paths = export_batch_images(
+            input_path,
+            out_dir,
+            fmt=args.fmt,
+            prefix=args.prefix,
+            key=args.key,
+            indices=indices,
+            num_workers=args.workers,
+            overwrite=args.overwrite,
+            compress_level=args.compress_level,
+            quality=args.quality,
+        )
+        print(f"Exported {len(paths)} image(s) to {out_dir}")

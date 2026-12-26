@@ -383,7 +383,7 @@ def test_3d_spheres_config_generation_and_cli(tmp_path, monkeypatch):
     with open(cfg_path, "w") as f:
         yaml.safe_dump(cfg_dict, f)
 
-    monkeypatch.setattr(sys, "argv", ["kanam", str(cfg_path)])
+    monkeypatch.setattr(sys, "argv", ["kanam", "generate", str(cfg_path)])
     main()
 
     assert (out_dir / "final_0.json").exists()

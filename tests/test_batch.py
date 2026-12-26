@@ -6,6 +6,8 @@ import pytest
 import yaml
 
 from kanam.batch import (
+    export_batch_images,
+    iter_batch_images,
     load_batch_cells,
     load_batch_images,
     load_batch_jsonl,
@@ -245,9 +247,125 @@ def test_cli_workers_override(tmp_path, monkeypatch):
     cfg_path.write_text(yaml.safe_dump(cfg))
 
     monkeypatch.setattr(
-        sys, "argv", ["kanam", str(cfg_path), "--workers", "2"]
+        sys, "argv", ["kanam", "generate", str(cfg_path), "--workers", "2"]
     )
     main()
 
     assert (out_dir / "batch.jsonl").exists()
     assert len(load_batch_jsonl(out_dir / "batch.jsonl")) == 2
+
+
+def test_iter_and_export_batch_images_npz_and_npy(tmp_path):
+    from PIL import Image
+
+    rng = np.random.default_rng(0)
+    arr = rng.integers(0, 256, size=(12, 24, 32, 3), dtype=np.uint8)
+    npz_path = tmp_path / "batch.npz"
+    npy_path = tmp_path / "batch.npy"
+    np.savez_compressed(npz_path, images=arr)
+    np.save(npy_path, arr)
+
+    # Full streaming read matches exact array
+    for src in (npz_path, npy_path):
+        streamed = list(iter_batch_images(src))
+        assert [i for i, _ in streamed] == list(range(12))
+        stacked = np.stack([f for _, f in streamed], axis=0)
+        np.testing.assert_array_equal(stacked, arr)
+
+    # Subset streaming (unordered input -> sorted single pass for npz)
+    sub_npz = list(iter_batch_images(npz_path, indices=[9, 1, 5, 1]))
+    assert [i for i, _ in sub_npz] == [1, 5, 9]
+    for idx, frame in sub_npz:
+        np.testing.assert_array_equal(frame, arr[idx])
+
+    # Export PNGs in parallel with zero-padded filenames (indices 0..11 -> 2 digits)
+    out_png = tmp_path / "pngs"
+    written = export_batch_images(
+        npz_path,
+        out_png,
+        fmt="png",
+        prefix="rve",
+        indices=[0, 5, 11],
+        num_workers=2,
+        compress_level=1,
+    )
+    assert [p.name for p in written] == ["rve_00.png", "rve_05.png", "rve_11.png"]
+    with Image.open(written[1]) as img:
+        np.testing.assert_array_equal(np.asarray(img), arr[5])
+
+    # Refuses silent overwrite by default, succeeds with overwrite=True
+    with pytest.raises(FileExistsError):
+        export_batch_images(
+            npz_path, out_png, fmt="png", prefix="rve", indices=[5], overwrite=False
+        )
+    export_batch_images(
+        npz_path, out_png, fmt="png", prefix="rve", indices=[5], overwrite=True
+    )
+
+    # Error guards
+    bad_npz = tmp_path / "bad.npz"
+    np.savez(bad_npz, other=arr)
+    with pytest.raises(ValueError, match="does not contain a 'images' array"):
+        list(iter_batch_images(bad_npz))
+
+    bad_dtype = tmp_path / "bad_dtype.npy"
+    np.save(bad_dtype, arr.astype(np.float32))
+    with pytest.raises(ValueError, match="uint8"):
+        list(iter_batch_images(bad_dtype))
+
+    bad_shape = tmp_path / "bad_shape.npy"
+    np.save(bad_shape, arr[:, :, :, 0])
+    with pytest.raises(ValueError, match="shape"):
+        list(iter_batch_images(bad_shape))
+
+
+def test_cli_export_subcommand(tmp_path, monkeypatch):
+    rng = np.random.default_rng(7)
+    arr = rng.integers(0, 256, size=(6, 16, 16, 3), dtype=np.uint8)
+    npz_path = tmp_path / "batch.npz"
+    np.savez_compressed(npz_path, images=arr)
+    out_dir = tmp_path / "exported_imgs"
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "kanam",
+            "export",
+            str(npz_path),
+            "-o",
+            str(out_dir),
+            "-f",
+            "jpg",
+            "--range",
+            "1:6:2",
+            "--prefix",
+            "sample",
+            "--workers",
+            "2",
+        ],
+    )
+    main()
+
+    files = sorted(p.name for p in out_dir.iterdir())
+    assert files == ["sample_1.jpg", "sample_3.jpg", "sample_5.jpg"]
+
+    # Explicit indices + default output dir + overwrite
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "kanam",
+            "export",
+            str(npz_path),
+            "--indices",
+            "0,4",
+            "--overwrite",
+        ],
+    )
+    main()
+    default_dir = tmp_path / "batch_images"
+    assert sorted(p.name for p in default_dir.iterdir()) == [
+        "cell_0.png",
+        "cell_4.png",
+    ]

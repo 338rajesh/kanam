@@ -91,6 +91,7 @@ def test_cli_main_invocation(tmp_path, monkeypatch):
     prof_file = tmp_path / "run.prof"
     test_args = [
         "kanam",
+        "generate",
         str(cfg_path),
         "--log",
         "debug",

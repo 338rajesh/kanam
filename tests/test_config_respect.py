@@ -196,7 +196,8 @@ def test_optimiser_options_respected(base_config_dict, monkeypatch):
 
 def test_cli_parser_defaults():
     parser = build_parser()
-    args = parser.parse_args(["demo/config.yaml"])
+    args = parser.parse_args(["generate", "demo/config.yaml"])
+    assert args.command == "generate"
     assert args.log is None
     assert args.workers is None
     assert args.profile is False

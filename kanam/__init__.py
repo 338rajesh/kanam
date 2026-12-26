@@ -70,6 +70,8 @@ Programmatically generate a periodic unit cell:
 """
 
 from .batch import (
+    export_batch_images,
+    iter_batch_images,
     iter_batch_jsonl,
     load_batch_cells,
     load_batch_images,
@@ -102,10 +104,12 @@ __all__ = [
     "Shape3D",
     "ShapeRegistry",
     "Sphere",
+    "export_batch_images",
     "generate_batch",
     "generate_cell",
     "generate_cell_2d",
     "generate_cell_3d",
+    "iter_batch_images",
     "iter_batch_jsonl",
     "load_batch_cells",
     "load_batch_images",
