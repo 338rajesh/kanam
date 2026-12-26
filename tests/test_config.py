@@ -161,7 +161,16 @@ def test_export_config(tmp_path):
     assert exp.bundle is False
     assert exp.save_initial is False
     assert exp.save_convergence_plot is False
+    assert exp.color_mode == "rgb"
     assert exp.formats == ("png", "yaml", "npy", "npz", "jsonl")
+
+    # Explicit color_mode normalized to lowercase
+    exp_bin = ExportConfig.from_dict({**valid, "color_mode": "BINARY"})
+    assert exp_bin.color_mode == "binary"
+
+    # Invalid color_mode rejected
+    with pytest.raises(ValueError, match="color_mode"):
+        ExportConfig.from_dict({**valid, "color_mode": "cmyk"})
 
     # Invalid export format
     with pytest.raises(ValueError):

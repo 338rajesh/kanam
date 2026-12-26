@@ -480,6 +480,15 @@ def test_ui_matrix_and_trim_controls(tmp_path):
     app.preview_initial()
     assert len(app._studio_plotter.actors) >= 3  # inclusions + matrix + box outline
     assert tuple(app._studio_plotter.background_color.int_rgb) == (255, 255, 255)
+    # Ensure XYZ orientation marker widget is registered with Trame for CameraSync rotation
+    assert app._studio_3d_view is not None
+    studio_widgets = app._studio_3d_view["get_widgets"]()
+    assert len(studio_widgets) == 1
+    assert studio_widgets[0] is app._studio_plotter.renderer.axes_widget
+    assert app._inspector_3d_view is not None
+    inspector_widgets = app._inspector_3d_view["get_widgets"]()
+    assert len(inspector_widgets) == 1
+    assert inspector_widgets[0] is app._inspector_plotter.renderer.axes_widget
 
     trimmed_stl = tmp_path / "ui_trimmed.stl"
     trimmed_stl.write_bytes(app.export_studio_cell(0, "stl"))

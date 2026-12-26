@@ -199,6 +199,7 @@ def validate_yaml_text(
         "bundle": cfg.export.bundle,
         "save_initial": cfg.export.save_initial,
         "save_convergence_plot": cfg.export.save_convergence_plot,
+        "color_mode": cfg.export.color_mode,
         "formats": list(cfg.export.formats),
     }
     pbc_tag = "Periodic" if cfg.packing.periodicity else "Non-periodic"
@@ -757,6 +758,7 @@ def export_cell_bytes(
     slice_axis: str | None = None,
     slice_position: float = 0.5,
     slice_mode: str = "cutaway",
+    color_mode: str = "rgb",
 ) -> tuple[bytes, str]:
     """
     Serialize or render a Cell into downloadable bytes and a MIME type.
@@ -841,7 +843,16 @@ def export_cell_bytes(
                 from ..plotter import save_rendered_image
 
                 save_rendered_image(
-                    img, out_path, dpi=int(p_kwargs.get("dpi", 100))
+                    img,
+                    out_path,
+                    dpi=int(p_kwargs.get("dpi", 100)),
+                    color_mode=color_mode,
+                    background=int(p_kwargs.get("background", 0))
+                    if isinstance(p_kwargs.get("background", 0), int)
+                    else 0,
+                    foreground=int(p_kwargs.get("foreground", 255))
+                    if isinstance(p_kwargs.get("foreground", 255), int)
+                    else 255,
                 )
         elif fmt_l in ("vtk", "vtu", "stl"):
             CellPlotter3D().save_mesh(
@@ -867,13 +878,14 @@ def export_batch_zip_bytes(
     bundle: bool = False,
     save_initial: bool = False,
     save_convergence_plot: bool = True,
+    color_mode: str = "rgb",
     plot_kwargs: dict[str, Any] | None = None,
 ) -> bytes:
     """
     Package generated cells, optional initial states, optional convergence plots,
     and YAML config into a ZIP archive.
 
-    When ``bundle=True``, writes ``batch.npy`` (``(N, H, W, 3)`` ``uint8``),
+    When ``bundle=True``, writes ``batch.npy`` (``(N, H, W, C)`` ``uint8``),
     ``batch.npz`` (compressed ``images`` archive), ``batch.jsonl`` (minimal
     line-delimited records), ``batch.json``, ``batch.yaml``, or ``batch.pkl``
     matching the CLI batch output schema.
@@ -881,12 +893,22 @@ def export_batch_zip_bytes(
     import json
     import pickle
 
-    from ..plotter import normalize_rgb_image
+    from ..plotter import convert_image_mode
 
     export_fmts = [f.lower().lstrip(".") for f in (formats or ["png", "json"])]
     p_kwargs = dict(
         plot_kwargs
         or {"size": (512, 512), "background": 0, "foreground": 255, "dpi": 100}
+    )
+    bg_val = (
+        int(p_kwargs.get("background", 0))
+        if isinstance(p_kwargs.get("background", 0), int)
+        else 0
+    )
+    fg_val = (
+        int(p_kwargs.get("foreground", 255))
+        if isinstance(p_kwargs.get("foreground", 255), int)
+        else 255
     )
     bundle_data_fmts = {"json", "jsonl", "pkl", "pickle", "yaml", "yml"}
     img_fmts = {"png", "jpg", "jpeg", "pdf", "npy", "npz"}
@@ -908,14 +930,31 @@ def export_batch_zip_bytes(
         for idx, seed, status, cell in items:
             if want_bundle_img:
                 rendered = cell.plot(f_path=None, **p_kwargs)
-                stacked_imgs.append(normalize_rgb_image(rendered))
+                stacked_imgs.append(
+                    convert_image_mode(
+                        rendered,
+                        color_mode,
+                        background=bg_val,
+                        foreground=fg_val,
+                    )
+                )
             for fmt in export_fmts:
                 if bundle and (fmt in ("npy", "npz") or fmt in bundle_data_fmts):
                     continue
                 if fmt in img_fmts:
-                    data, _ = export_cell_bytes(cell, fmt, plot_kwargs=p_kwargs)
+                    data, _ = export_cell_bytes(
+                        cell,
+                        fmt,
+                        plot_kwargs=p_kwargs,
+                        color_mode=color_mode,
+                    )
                 else:
-                    data, _ = export_cell_bytes(cell, fmt, plot_kwargs=p_kwargs)
+                    data, _ = export_cell_bytes(
+                        cell,
+                        fmt,
+                        plot_kwargs=p_kwargs,
+                        color_mode=color_mode,
+                    )
                 zf.writestr(f"{file_stem}_{idx}.{fmt}", data)
             if want_bundle_data:
                 bundle_entries.append(

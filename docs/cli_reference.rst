@@ -11,7 +11,7 @@ Synopsis
 
 .. code-block:: bash
 
-   kanam generate [-h] [--workers WORKERS]
+   kanam generate [-h] [-o OUTPUT_DIR] [--workers WORKERS] [--progress]
                   [--log {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
                   [--profile] [--profile-output PROFILE_OUTPUT]
                   [--profile-lines PROFILE_LINES]
@@ -46,8 +46,16 @@ Positional Arguments
 Options and Flags
 -----------------
 
+``-o OUTPUT_DIR, --output-dir OUTPUT_DIR``
+    Override ``export.output_dir`` from the configuration file. The effective
+    configuration used for the run is also saved to ``<output_dir>/config.yaml``
+    for reproducibility.
+
 ``--workers WORKERS``
     Override ``num_workers`` from the configuration file (``1`` = sequential, ``0`` or ``-1`` = all available CPUs).
+
+``--progress``
+    Display a single-line progress bar (completed count, ok/fail tally, throughput, elapsed time, and ETA) and suppress per-iteration and per-cell log noise.
 
 ``--log {DEBUG, INFO, WARNING, ERROR, CRITICAL}``
     Override the logging verbosity level for the run. If omitted, Kanam uses the ``metadata.log_level`` defined in the configuration file. Case-insensitive.

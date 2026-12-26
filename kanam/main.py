@@ -19,10 +19,11 @@ import json
 import logging
 import os
 import pickle
+import sys
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ from .config import (
 )
 from .optim import OptimisationResult
 from .overlap_optim import CellShapes2DOverlap, CellShapes3DOverlap
-from .plotter import normalize_rgb_image, save_rendered_image
+from .plotter import convert_image_mode, save_rendered_image
 from .shapes_3d import Bounds3DCuboid
 from .utils import _load_dict, get_logger, plot_f_and_g_norms
 
@@ -346,9 +347,17 @@ def _execute_single_cell(
                     rendered_init,
                     out_dir / f"initial_{index}.{fmt}",
                     dpi=cfg.export.dpi,
+                    color_mode=cfg.export.color_mode,
+                    background=cfg.export.background,
+                    foreground=cfg.export.facecolor,
                 )
             if need_bundle_imgs:
-                init_rgb = normalize_rgb_image(rendered_init)
+                init_rgb = convert_image_mode(
+                    rendered_init,
+                    cfg.export.color_mode,
+                    background=cfg.export.background,
+                    foreground=cfg.export.facecolor,
+                )
         for fmt in per_cell_data:
             initial_export.save(
                 f_path=out_dir / f"initial_{index}.{fmt}", overwrite=True
@@ -462,9 +471,17 @@ def _execute_single_cell(
                     rendered_final,
                     out_dir / f"final_{index}.{fmt}",
                     dpi=cfg.export.dpi,
+                    color_mode=cfg.export.color_mode,
+                    background=cfg.export.background,
+                    foreground=cfg.export.facecolor,
                 )
             if need_bundle_imgs:
-                final_rgb = normalize_rgb_image(rendered_final)
+                final_rgb = convert_image_mode(
+                    rendered_final,
+                    cfg.export.color_mode,
+                    background=cfg.export.background,
+                    foreground=cfg.export.facecolor,
+                )
         for fmt in per_cell_data:
             final_cell.save(
                 f_path=out_dir / f"final_{index}.{fmt}", overwrite=True
@@ -553,6 +570,7 @@ class _BundleWriter:
         dimension: int,
         image_dimensions: tuple[int, int],
         formats: Sequence[str],
+        channels: int = 3,
     ) -> None:
         self._out_dir = out_dir
         self._prefix = prefix
@@ -582,7 +600,7 @@ class _BundleWriter:
                 target_path,
                 mode="w+",
                 dtype=np.uint8,
-                shape=(num_cells, height, width, 3),
+                shape=(num_cells, height, width, channels),
             )
 
         self._jsonl_file = None
@@ -681,6 +699,117 @@ class _BundleWriter:
                     pickle.dump(payload, f)
 
 
+def _write_effective_config(
+    cfg: KanamConfig,
+    out_dir: Path,
+    *,
+    custom_shape_paths: tuple[str, ...] = (),
+) -> Path:
+    """Write the effective configuration used for a run to ``<out_dir>/config.yaml``."""
+    effective_cfg = (
+        replace(cfg, custom_shapes=custom_shape_paths)
+        if custom_shape_paths and set(custom_shape_paths) != set(cfg.custom_shapes)
+        else cfg
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = out_dir / "config.yaml"
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(effective_cfg.to_dict(), f, sort_keys=False)
+    return cfg_path
+
+
+def _format_duration(seconds: float) -> str:
+    """Format a duration in seconds as a compact human-readable string."""
+    total = max(0, int(round(seconds)))
+    if total < 60:
+        return f"{total}s"
+    mins, secs = divmod(total, 60)
+    if mins < 60:
+        return f"{mins}m{secs:02d}s"
+    hours, mins = divmod(mins, 60)
+    return f"{hours}h{mins:02d}m"
+
+
+class _BatchProgressBar:
+    """
+    Lightweight, zero-dependency single-line terminal progress bar for batch runs.
+    """
+
+    def __init__(
+        self,
+        total: int,
+        *,
+        label: str = "Generating",
+        width: int = 28,
+        stream: Any = None,
+    ) -> None:
+        self._total = max(0, int(total))
+        self._label = label
+        self._width = width
+        self._stream = sys.stdout if stream is None else stream
+        self._is_tty = bool(getattr(self._stream, "isatty", lambda: False)())
+        self._done = 0
+        self._ok = 0
+        self._fail = 0
+        self._start = time.perf_counter()
+        self._last_len = 0
+
+    def _render(self, *, final: bool = False) -> str:
+        elapsed = max(1e-9, time.perf_counter() - self._start)
+        frac = (self._done / self._total) if self._total > 0 else 1.0
+        frac = max(0.0, min(1.0, frac))
+        filled = int(round(self._width * frac))
+        bar = "█" * filled + "░" * (self._width - filled)
+        rate = self._done / elapsed
+        if final:
+            tail = "done"
+        elif self._done > 0 and self._total > self._done:
+            eta = (self._total - self._done) / rate
+            tail = f"eta {_format_duration(eta)}"
+        else:
+            tail = "eta --"
+        return (
+            f"{self._label} [{bar}] "
+            f"{self._done}/{self._total} ({frac * 100.0:5.1f}%) "
+            f"| ok={self._ok} fail={self._fail} "
+            f"| {rate:.2f} cells/s "
+            f"| elapsed {_format_duration(elapsed)} "
+            f"| {tail}"
+        )
+
+    def start(self) -> None:
+        if self._is_tty:
+            line = self._render(final=False)
+            self._last_len = len(line)
+            self._stream.write("\r" + line)
+            self._stream.flush()
+
+    def update(self, status: str) -> None:
+        self._done += 1
+        if status == "success":
+            self._ok += 1
+        else:
+            self._fail += 1
+        if self._is_tty:
+            line = self._render(final=False)
+            pad = " " * max(0, self._last_len - len(line))
+            self._last_len = len(line)
+            self._stream.write("\r" + line + pad)
+            self._stream.flush()
+
+    def finish(self, *, aborted: bool = False) -> None:
+        if aborted:
+            if self._is_tty:
+                self._stream.write("\n")
+                self._stream.flush()
+            return
+        line = self._render(final=True)
+        pad = " " * max(0, self._last_len - len(line))
+        prefix = "\r" if self._is_tty else ""
+        self._stream.write(prefix + line + pad + "\n")
+        self._stream.flush()
+
+
 def _needs_output_dir(cfg: KanamConfig) -> bool:
     """Return True if config requests at least one file output."""
     return bool(cfg.export.formats) or cfg.export.save_convergence_plot
@@ -691,6 +820,8 @@ def _generate_batch_core(
     *,
     export_files: bool = True,
     p_bar: bool = True,
+    progress: bool = False,
+    worker_log_level: str | None = None,
     workers_override: int | None = None,
     custom_shape_paths: tuple[str, ...] = (),
 ) -> list[CellSummary]:
@@ -706,6 +837,19 @@ def _generate_batch_core(
     effective_workers = _resolve_worker_count(raw_workers, cfg.num_cells)
     track_history = do_export and cfg.export.save_convergence_plot
 
+    if do_export:
+        effective_for_save = (
+            replace(cfg, num_workers=raw_workers)
+            if workers_override is not None
+            else cfg
+        )
+        _write_effective_config(
+            effective_for_save,
+            out_dir,
+            custom_shape_paths=custom_shape_paths,
+        )
+
+    img_channels = 3 if cfg.export.color_mode == "rgb" else 1
     final_writer: _BundleWriter | None = None
     init_writer: _BundleWriter | None = None
     if do_export and cfg.export.bundle:
@@ -716,6 +860,7 @@ def _generate_batch_core(
             dimension=cfg.dimension,
             image_dimensions=cfg.export.image_dimensions,
             formats=cfg.export.formats,
+            channels=img_channels,
         )
         if cfg.export.save_initial:
             init_writer = _BundleWriter(
@@ -725,9 +870,20 @@ def _generate_batch_core(
                 dimension=cfg.dimension,
                 image_dimensions=cfg.export.image_dimensions,
                 formats=cfg.export.formats,
+                channels=img_channels,
             )
 
     summaries: list[CellSummary] = []
+    bar = _BatchProgressBar(cfg.num_cells) if progress else None
+    aborted = False
+    eff_p_bar = False if progress else p_bar
+    eff_worker_log_level = (
+        worker_log_level
+        if worker_log_level is not None
+        else cfg.metadata.log_level
+    )
+    if bar is not None:
+        bar.start()
     try:
         if effective_workers > 1:
             logger.info(
@@ -737,7 +893,7 @@ def _generate_batch_core(
             with ProcessPoolExecutor(
                 max_workers=effective_workers,
                 initializer=_init_worker,
-                initargs=(custom_shape_paths, cfg.metadata.log_level),
+                initargs=(custom_shape_paths, eff_worker_log_level),
             ) as executor:
                 futures = [
                     executor.submit(
@@ -756,13 +912,16 @@ def _generate_batch_core(
                         final_writer.add(summary, final_dict, final_rgb)
                     if init_writer is not None:
                         init_writer.add(summary, init_dict, init_rgb)
-                    logger.info(
-                        f"[{done_count}/{cfg.num_cells}] cell {summary.index} "
-                        f"| status={summary.status} "
-                        f"| f={summary.final_f:.4e} "
-                        f"| iter={summary.iter_count} "
-                        f"| {summary.elapsed_seconds:.3f}s"
-                    )
+                    if bar is not None:
+                        bar.update(summary.status)
+                    else:
+                        logger.info(
+                            f"[{done_count}/{cfg.num_cells}] cell {summary.index} "
+                            f"| status={summary.status} "
+                            f"| f={summary.final_f:.4e} "
+                            f"| iter={summary.iter_count} "
+                            f"| {summary.elapsed_seconds:.3f}s"
+                        )
         else:
             for idx in range(cfg.num_cells):
                 (
@@ -777,7 +936,7 @@ def _generate_batch_core(
                     cfg,
                     idx,
                     export_files=do_export,
-                    p_bar=p_bar,
+                    p_bar=eff_p_bar,
                     track_history=track_history,
                     keep_initial_for_record=False,
                     keep_record=False,
@@ -787,7 +946,14 @@ def _generate_batch_core(
                     final_writer.add(summary, final_dict, final_rgb)
                 if init_writer is not None:
                     init_writer.add(summary, init_dict, init_rgb)
+                if bar is not None:
+                    bar.update(summary.status)
+    except BaseException:
+        aborted = True
+        raise
     finally:
+        if bar is not None:
+            bar.finish(aborted=aborted)
         if final_writer is not None:
             final_writer.close()
         if init_writer is not None:
@@ -870,7 +1036,14 @@ def _generate_cells_core(
         out_dir.mkdir(parents=True, exist_ok=True)
 
     effective_workers = _resolve_worker_count(cfg.num_workers, cfg.num_cells)
+    if do_export:
+        _write_effective_config(
+            cfg,
+            out_dir,
+            custom_shape_paths=custom_shape_paths,
+        )
 
+    img_channels = 3 if cfg.export.color_mode == "rgb" else 1
     final_writer: _BundleWriter | None = None
     init_writer: _BundleWriter | None = None
     if do_export and cfg.export.bundle:
@@ -881,6 +1054,7 @@ def _generate_cells_core(
             dimension=cfg.dimension,
             image_dimensions=cfg.export.image_dimensions,
             formats=cfg.export.formats,
+            channels=img_channels,
         )
         if cfg.export.save_initial:
             init_writer = _BundleWriter(
@@ -890,6 +1064,7 @@ def _generate_cells_core(
                 dimension=cfg.dimension,
                 image_dimensions=cfg.export.image_dimensions,
                 formats=cfg.export.formats,
+                channels=img_channels,
             )
 
     records: list[CellGenerationRecord] = []
@@ -997,6 +1172,7 @@ def _prepare_run_config(
     *,
     custom_shapes: Sequence[str | Path] | None = None,
     log_level: str | None = None,
+    output_dir: str | Path | None = None,
 ) -> tuple[KanamConfig, tuple[str, ...]]:
     """Load custom shapes, parse/validate config, and configure logging."""
     base_dir = (
@@ -1016,11 +1192,15 @@ def _prepare_run_config(
 
     config_dict = _load_dict(config)
     cfg = KanamConfig.from_dict(config_dict, base_dir=base_dir)
+    if output_dir is not None:
+        cfg = replace(cfg, export=replace(cfg.export, output_dir=Path(output_dir)))
+    if log_level is not None:
+        cfg = replace(cfg, metadata=replace(cfg.metadata, log_level=log_level.lower()))
     cs_paths = _resolve_custom_shape_paths(
         cfg, base_dir=base_dir, custom_shapes=custom_shapes
     )
 
-    effective_log_level = (log_level or cfg.metadata.log_level).upper()
+    effective_log_level = cfg.metadata.log_level.upper()
     logging.getLogger("kanam").setLevel(effective_log_level)
     logger.setLevel(effective_log_level)
     return cfg, cs_paths
@@ -1031,9 +1211,11 @@ def generate_batch(
     *,
     custom_shapes: Sequence[str | Path] | None = None,
     log_level: str | None = None,
+    output_dir: str | Path | None = None,
     num_workers: int | None = None,
     export_files: bool = True,
     p_bar: bool = True,
+    progress: bool = False,
     profile: bool = False,
     profile_output: str | Path | None = None,
     profile_lines: int = 25,
@@ -1045,32 +1227,55 @@ def generate_batch(
 
     Supports parallel execution via ``num_workers`` (or ``config.num_workers``) and
     bundled outputs (``batch.npy``, ``batch.npz``, ``batch.jsonl``) when
-    ``export.bundle: true``.
+    ``export.bundle: true``. Saves the effective configuration to
+    ``<output_dir>/config.yaml`` whenever files are exported. When
+    ``progress=True``, suppresses per-cell log noise and renders a single-line
+    progress bar (with ok/fail counts, throughput, elapsed time, and ETA).
     """
     cfg, cs_paths = _prepare_run_config(
-        config, custom_shapes=custom_shapes, log_level=log_level
+        config,
+        custom_shapes=custom_shapes,
+        log_level=log_level,
+        output_dir=output_dir,
     )
-    logger.info(f"Starting {cfg.dimension}D batch generation...")
+
+    kanam_logger = logging.getLogger("kanam")
+    prev_kanam_level = kanam_logger.level
+    prev_mod_level = logger.level
+    worker_log_level: str | None = None
+    if progress:
+        worker_log_level = "ERROR"
+        kanam_logger.setLevel(logging.ERROR)
+        logger.setLevel(logging.ERROR)
+    else:
+        logger.info(f"Starting {cfg.dimension}D batch generation...")
 
     kwargs: dict[str, Any] = {
         "export_files": export_files,
         "p_bar": p_bar,
+        "progress": progress,
+        "worker_log_level": worker_log_level,
         "workers_override": num_workers,
         "custom_shape_paths": cs_paths,
     }
-    if profile:
-        from .profiler import Profiler
+    try:
+        if profile:
+            from .profiler import Profiler
 
-        if profile_output is None:
-            profile_output = Path(cfg.export.output_dir) / "kanam.prof"
-        with Profiler(
-            output_path=profile_output,
-            top_n=profile_lines,
-            sort_by=profile_sort,
-            print_summary=True,
-        ):
-            return _generate_batch_core(cfg, **kwargs)
-    return _generate_batch_core(cfg, **kwargs)
+            if profile_output is None:
+                profile_output = Path(cfg.export.output_dir) / "kanam.prof"
+            with Profiler(
+                output_path=profile_output,
+                top_n=profile_lines,
+                sort_by=profile_sort,
+                print_summary=True,
+            ):
+                return _generate_batch_core(cfg, **kwargs)
+        return _generate_batch_core(cfg, **kwargs)
+    finally:
+        if progress:
+            kanam_logger.setLevel(prev_kanam_level)
+            logger.setLevel(prev_mod_level)
 
 
 def generate_cell_2d_detailed(
@@ -1078,6 +1283,7 @@ def generate_cell_2d_detailed(
     *,
     custom_shapes: Sequence[str | Path] | None = None,
     log_level: str | None = None,
+    output_dir: str | Path | None = None,
     profile: bool = False,
     profile_output: str | Path | None = None,
     profile_lines: int = 25,
@@ -1092,7 +1298,10 @@ def generate_cell_2d_detailed(
     Generate 2D or 3D unit cells and return full generation and solver records.
     """
     cfg, cs_paths = _prepare_run_config(
-        config, custom_shapes=custom_shapes, log_level=log_level
+        config,
+        custom_shapes=custom_shapes,
+        log_level=log_level,
+        output_dir=output_dir,
     )
     logger.info(f"Starting {cfg.dimension}D cell generation...")
 
@@ -1210,6 +1419,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the YAML or JSON configuration file for Kanam.",
     )
     gen_parser.add_argument(
+        "-o",
+        "--output-dir",
+        type=str,
+        default=None,
+        help="Override export.output_dir from the configuration file.",
+    )
+    gen_parser.add_argument(
         "--workers",
         type=int,
         default=None,
@@ -1217,6 +1433,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Override number of worker processes (1 = sequential, "
             "0 or -1 = all available CPUs)."
         ),
+    )
+    gen_parser.add_argument(
+        "--progress",
+        action="store_true",
+        help="Show a single-line progress bar and suppress per-cell log messages.",
     )
     gen_parser.add_argument(
         "--log",
@@ -1346,7 +1567,9 @@ def main() -> None:
             args.config_file,
             custom_shapes=args.custom_shapes,
             log_level=args.log,
+            output_dir=args.output_dir,
             num_workers=args.workers,
+            progress=args.progress,
             profile=args.profile,
             profile_output=args.profile_output,
             profile_lines=args.profile_lines,

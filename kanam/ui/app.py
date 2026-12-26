@@ -63,7 +63,9 @@ def _create_pyvista_plotter() -> Any | None:
         import pyvista as pv
 
         pv.OFF_SCREEN = True
-        return pv.Plotter(off_screen=True)
+        pl = pv.Plotter(off_screen=True)
+        pl.show_axes()
+        return pl
     except ModuleNotFoundError:
         return None
 
@@ -810,6 +812,7 @@ class KanamApp(TrameApp):
             save_convergence_plot=bool(
                 summary.get("save_convergence_plot", False)
             ),
+            color_mode=str(summary.get("color_mode", "rgb")),
             plot_kwargs=self._current_plot_style(),
         )
 

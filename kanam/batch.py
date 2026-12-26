@@ -125,7 +125,7 @@ def _validate_image_array_spec(
     fortran_order: bool,
     source: Path,
 ) -> tuple[int, int, int, int]:
-    """Validate that an array header matches C-ordered ``(N, H, W, 3)`` ``uint8``."""
+    """Validate that an array header matches C-ordered ``(N, H, W, 1|3)`` ``uint8``."""
     if dtype.hasobject:
         raise ValueError(
             f"Refusing to load object-dtype array from {source} (allow_pickle=False)."
@@ -134,9 +134,9 @@ def _validate_image_array_spec(
         raise ValueError(
             f"Fortran-ordered arrays are not supported for streaming export: {source}."
         )
-    if len(shape) != 4 or shape[3] != 3:
+    if len(shape) != 4 or shape[3] not in (1, 3):
         raise ValueError(
-            f"Expected image array shape (N, H, W, 3) in {source}, got {shape}."
+            f"Expected image array shape (N, H, W, 1) or (N, H, W, 3) in {source}, got {shape}."
         )
     if dtype != np.uint8:
         raise ValueError(
@@ -342,10 +342,16 @@ def _save_single_image(
     compress_level: int,
     quality: int,
 ) -> Path:
-    """Encode and write one ``(H, W, 3)`` ``uint8`` frame using Pillow."""
+    """Encode and write one ``(H, W, 1|3)`` ``uint8`` frame using Pillow."""
     from PIL import Image
 
-    img = Image.fromarray(frame)
+    if frame.ndim == 3 and frame.shape[2] == 1:
+        frame_2d = frame[..., 0]
+        if frame_2d.size > 0 and int(frame_2d.max()) == 1:
+            frame_2d = (frame_2d * 255).astype(np.uint8)
+        img = Image.fromarray(frame_2d)
+    else:
+        img = Image.fromarray(frame)
     if fmt == "png":
         img.save(out_path, format="PNG", compress_level=compress_level)
     elif fmt in ("jpg", "jpeg"):

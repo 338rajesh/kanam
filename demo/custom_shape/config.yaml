@@ -86,6 +86,7 @@ export:
   bundle: false # true = batch.npy / batch.npz / batch.jsonl
   save_initial: false
   save_convergence_plot: false
+  color_mode: rgb # rgb | grayscale | binary
   formats: # png, jpg, jpeg, pdf, npy, npz, json, jsonl, pkl, pickle, yml, yaml, vtk, vtu, stl
     - png
     - json

@@ -369,3 +369,189 @@ def test_cli_export_subcommand(tmp_path, monkeypatch):
         "cell_0.png",
         "cell_4.png",
     ]
+
+
+def test_cli_generate_output_dir_override_and_saved_config_reproducibility(
+    tmp_path, monkeypatch
+):
+    from kanam.config import KanamConfig
+
+    unused_dir = tmp_path / "from_yaml_should_not_exist"
+    override_dir = tmp_path / "override_run"
+    repro_dir = tmp_path / "repro_run"
+    cfg_path = tmp_path / "src_config.yaml"
+
+    cfg = _make_batch_cfg(
+        unused_dir,
+        num_cells=2,
+        num_workers=1,
+        bundle=True,
+        formats=["npy", "jsonl"],
+    )
+    cfg["shapes"][0]["params"] = {"radius": "uniform(0.8, 0.2)"}
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "kanam",
+            "generate",
+            str(cfg_path),
+            "-o",
+            str(override_dir),
+            "--workers",
+            "2",
+            "--log",
+            "debug",
+        ],
+    )
+    main()
+
+    assert not unused_dir.exists()
+    saved_cfg_path = override_dir / "config.yaml"
+    assert saved_cfg_path.exists()
+    assert (override_dir / "batch.npy").exists()
+    assert (override_dir / "batch.jsonl").exists()
+
+    saved_cfg = KanamConfig.from_(saved_cfg_path)
+    assert saved_cfg.export.output_dir == override_dir
+    assert saved_cfg.num_workers == 2
+    assert saved_cfg.metadata.log_level == "debug"
+
+    # Re-generate strictly from the saved config.yaml into repro_dir
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["kanam", "generate", str(saved_cfg_path), "-o", str(repro_dir)],
+    )
+    main()
+
+    np.testing.assert_array_equal(
+        np.load(override_dir / "batch.npy"),
+        np.load(repro_dir / "batch.npy"),
+    )
+    assert (override_dir / "batch.jsonl").read_text() == (
+        repro_dir / "batch.jsonl"
+    ).read_text()
+
+
+def test_color_mode_grayscale_and_binary(tmp_path):
+    from PIL import Image
+
+    # Grayscale mode -> (N, H, W, 1) uint8, 0..255
+    gray_dir = tmp_path / "gray"
+    gray_cfg = _make_batch_cfg(
+        gray_dir,
+        num_cells=2,
+        num_workers=1,
+        bundle=True,
+        formats=["npy", "npz"],
+    )
+    gray_cfg["export"]["color_mode"] = "grayscale"
+    generate_batch(gray_cfg, p_bar=False)
+
+    gray_arr = load_batch_images(gray_dir / "batch.npy")
+    assert gray_arr.shape == (2, 64, 64, 1)
+    assert gray_arr.dtype == np.uint8
+    assert gray_arr.max() == 255
+    np.testing.assert_array_equal(gray_arr, load_batch_images(gray_dir / "batch.npz"))
+
+    # Binary mode -> (N, H, W, 1) uint8, strictly {0, 1}
+    bin_dir = tmp_path / "binary"
+    bin_cfg = _make_batch_cfg(
+        bin_dir,
+        num_cells=2,
+        num_workers=1,
+        bundle=True,
+        formats=["npy", "npz"],
+    )
+    bin_cfg["export"]["color_mode"] = "binary"
+    generate_batch(bin_cfg, p_bar=False)
+
+    bin_arr = load_batch_images(bin_dir / "batch.npy")
+    assert bin_arr.shape == (2, 64, 64, 1)
+    assert bin_arr.dtype == np.uint8
+    assert set(np.unique(bin_arr)).issubset({0, 1})
+    assert set(np.unique(bin_arr)) == {0, 1}
+
+    # Export binary npz -> viewable {0, 255} grayscale PNGs
+    png_dir = tmp_path / "bin_pngs"
+    written = export_batch_images(bin_dir / "batch.npz", png_dir, fmt="png")
+    assert len(written) == 2
+    with Image.open(written[0]) as img:
+        assert img.mode == "L"
+        img_arr = np.asarray(img)
+        assert set(np.unique(img_arr)) == {0, 255}
+        np.testing.assert_array_equal(img_arr, bin_arr[0, :, :, 0] * 255)
+
+    # Dark-on-light (background=255, facecolor=0): foreground must still be 1
+    inv_dir = tmp_path / "binary_inv"
+    inv_cfg = _make_batch_cfg(
+        inv_dir,
+        num_cells=1,
+        num_workers=1,
+        bundle=True,
+        formats=["npy"],
+    )
+    inv_cfg["export"]["color_mode"] = "binary"
+    inv_cfg["export"]["background"] = 255
+    inv_cfg["export"]["facecolor"] = 0
+    generate_batch(inv_cfg, p_bar=False)
+
+    inv_arr = load_batch_images(inv_dir / "batch.npy")
+    assert inv_arr.shape == (1, 64, 64, 1)
+    assert set(np.unique(inv_arr)) == {0, 1}
+    # Majority of domain is background (0), matching low VF (0.12)
+    assert 0.05 < float(inv_arr.mean()) < 0.30
+
+
+def test_cli_generate_progress_bar_suppresses_logs(
+    tmp_path, monkeypatch, capsys
+):
+    from kanam.config import KanamConfig
+
+    out_dir = tmp_path / "prog_run"
+    cfg_path = tmp_path / "prog.yaml"
+    cfg = _make_batch_cfg(
+        out_dir, num_cells=3, num_workers=1, bundle=True, formats=["jsonl"]
+    )
+    cfg["metadata"]["log_level"] = "info"
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["kanam", "generate", str(cfg_path), "--progress"],
+    )
+    main()
+
+    captured = capsys.readouterr()
+    assert "[Iteration " not in captured.out
+    assert "Generating [" in captured.out
+    assert "3/3 (100.0%)" in captured.out
+    assert "done" in captured.out
+    # Saved config still preserves configured log_level
+    assert KanamConfig.from_(out_dir / "config.yaml").metadata.log_level == "info"
+
+    # Also verify parallel progress bar
+    par_dir = tmp_path / "prog_par"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "kanam",
+            "generate",
+            str(cfg_path),
+            "-o",
+            str(par_dir),
+            "--workers",
+            "2",
+            "--progress",
+        ],
+    )
+    main()
+    par_captured = capsys.readouterr()
+    assert "3/3 (100.0%)" in par_captured.out
+    assert "done" in par_captured.out
+    assert "cell 0" not in par_captured.err
