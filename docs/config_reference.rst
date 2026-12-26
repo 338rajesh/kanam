@@ -335,15 +335,23 @@ Controls export file formats, output directory, and image rendering properties.
    * - ``output_dir``
      - ``string`` / ``path``
      - Required
-     - Destination folder for exported files. Created automatically if it does not exist.
-   * - ``as_array``
+     - Destination folder for exported files. Created lazily when files are written.
+   * - ``bundle``
      - ``boolean``
      - ``false``
-     - If ``true``, saves raw image arrays as NumPy binaries (``.npy``).
+     - If ``true``, aggregates generated cells into bundled outputs (``batch.npy``, ``batch.npz``, ``batch.jsonl``, ``batch.json``, ``batch.yaml``, ``batch.pkl``).
+   * - ``save_initial``
+     - ``boolean``
+     - ``false``
+     - If ``true``, clones, renders, and exports initial unrelaxed cells.
+   * - ``save_convergence_plot``
+     - ``boolean``
+     - ``false``
+     - If ``true``, saves ``fg_variation_{i}.png`` convergence plots per cell.
    * - ``formats``
      - ``list[string]``
      - Required
-     - List of file formats to save. Allowed: ``png``, ``jpg``, ``jpeg``, ``pdf``, ``json``, ``yaml``, ``yml``, ``pkl``, ``pickle``, ``npz``, and (for 3D cells) ``vtk``, ``vtu``, ``stl``.
+     - List of file formats to save. Image formats: ``png``, ``jpg``, ``jpeg``, ``pdf``, ``npy`` (always ``(N, H, W, 3)`` ``uint8``), ``npz`` (compressed archive with ``images`` of shape ``(N, H, W, 3)`` ``uint8``). Structured/mesh formats: ``json``, ``jsonl``, ``yaml``, ``yml``, ``pkl``, ``pickle``, and (for 3D cells) ``vtk``, ``vtu``, ``stl``.
    * - ``background``
      - ``integer``
      - Required
@@ -367,10 +375,12 @@ Example:
 
    export:
      output_dir: ./scratch/outputs/demo
-     as_array: false
+     bundle: true
+     save_initial: false
+     save_convergence_plot: false
      formats:
-       - png
-       - json
+       - npy
+       - jsonl
      background: 0
      facecolor: 255
      image_dimensions: [512, 512]

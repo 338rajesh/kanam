@@ -1278,8 +1278,8 @@ class Cell:
 
     Encapsulates the bounding domain (:class:`CellDomain2D`) and the collection
     of geometric inclusions (:class:`Inclusions2D`). Supports serialization to
-    JSON, YAML, Pickle, and NPZ formats, plotting to raster/vector files, and
-    periodic boundary extension.
+    JSON, JSONL, YAML, and Pickle formats, mesh exports (VTK/VTU/STL), plotting
+    to raster/vector/array files, and periodic boundary extension.
 
     Parameters
     ----------
@@ -1457,8 +1457,8 @@ class Cell:
         """
         Save the cell configuration or 3D mesh to disk.
 
-        Supported file extensions: ``.json``, ``.yaml``, ``.yml``, ``.pkl``,
-        ``.pickle``, ``.npz``, ``.vtk``, ``.vtu``, and ``.stl``.
+        Supported file extensions: ``.json``, ``.jsonl``, ``.yaml``, ``.yml``,
+        ``.pkl``, ``.pickle``, ``.vtk``, ``.vtu``, and ``.stl``.
         Mesh formats (``.vtk``, ``.vtu``, ``.stl``) support 3D cells directly,
         or 2D cells when ``extrude_thickness`` is provided.
 
@@ -1487,11 +1487,11 @@ class Cell:
         """
         allowed_exts = [
             ".json",
+            ".jsonl",
             ".yaml",
             ".yml",
             ".pkl",
             ".pickle",
-            ".npz",
             ".vtk",
             ".vtu",
             ".stl",
@@ -1519,42 +1519,17 @@ class Cell:
             )
         elif ext == ".json":
             with open(f_path, "w") as f:
-                json.dump(self.to_dict(), f, indent=4)
+                json.dump(self.to_dict(), f, separators=(",", ":"))
+        elif ext == ".jsonl":
+            with open(f_path, "w") as f:
+                json.dump(self.to_dict(), f, separators=(",", ":"))
+                f.write("\n")
         elif ext in (".yaml", ".yml"):
             with open(f_path, "w") as f:
                 yaml.safe_dump(self.to_dict(), f, sort_keys=False)
         elif ext in (".pkl", ".pickle"):
             with open(f_path, "wb") as f:
                 pickle.dump(self.to_dict(), f)
-        elif ext == ".npz":
-            positions = self.shapes.get_positions()
-            bounds_dict = self.domain.to_dict()["bounds"]
-            if self.dimension == 3:
-                bounds_arr = np.array(
-                    [
-                        bounds_dict["x_min"],
-                        bounds_dict["y_min"],
-                        bounds_dict["z_min"],
-                        bounds_dict["x_max"],
-                        bounds_dict["y_max"],
-                        bounds_dict["z_max"],
-                    ]
-                )
-            else:
-                bounds_arr = np.array(
-                    [
-                        bounds_dict["x_min"],
-                        bounds_dict["y_min"],
-                        bounds_dict["x_max"],
-                        bounds_dict["y_max"],
-                    ]
-                )
-            np.savez(
-                f_path,
-                positions=positions,
-                bounds=bounds_arr,
-                cell_json=json.dumps(self.to_dict()),
-            )
         return f_path
 
     @classmethod
@@ -1562,7 +1537,9 @@ class Cell:
         """
         Load a Cell instance from a serialized file on disk.
 
-        Supports ``.json``, ``.yaml``, ``.yml``, ``.pkl``, ``.pickle``, and ``.npz``.
+        Supports ``.json``, ``.jsonl``, ``.yaml``, ``.yml``, ``.pkl``, and ``.pickle``.
+        For single-line ``.jsonl`` files, loads the cell record (supporting both raw
+        cell dicts and wrapped ``{"cell": ...}`` batch records).
 
         Parameters
         ----------
@@ -1584,13 +1561,22 @@ class Cell:
         f_path = Validator.file_path(
             f_path,
             must_exist=True,
-            extensions=[".json", ".yaml", ".yml", ".pkl", ".pickle", ".npz"],
+            extensions=[".json", ".jsonl", ".yaml", ".yml", ".pkl", ".pickle"],
         )
         ext = f_path.suffix.lower()
         if ext == ".json":
             with open(f_path, "r") as f:
                 data = json.load(f)
             return cls.from_dict(data)
+        elif ext == ".jsonl":
+            with open(f_path, "r") as f:
+                first_line = f.readline().strip()
+            if not first_line:
+                raise ValueError(f"JSONL file {f_path} is empty.")
+            record = json.loads(first_line)
+            if isinstance(record, dict) and "cell" in record and "domain" not in record:
+                return cls.from_dict(record["cell"])
+            return cls.from_dict(record)
         elif ext in (".yaml", ".yml"):
             with open(f_path, "r") as f:
                 data = yaml.safe_load(f)
@@ -1601,14 +1587,6 @@ class Cell:
             if isinstance(data, cls):
                 return data
             return cls.from_dict(data)
-        elif ext == ".npz":
-            npz_data = np.load(f_path)
-            if "cell_json" in npz_data:
-                data = json.loads(str(npz_data["cell_json"]))
-                return cls.from_dict(data)
-            raise ValueError(
-                f"NPZ file {f_path} does not contain valid Cell data ('cell_json')"
-            )
         else:
             raise ValueError(f"Unsupported file format: {ext}")
 

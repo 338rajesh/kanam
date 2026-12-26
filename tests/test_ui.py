@@ -70,7 +70,6 @@ def test_generate_cell_2d_detailed_in_memory_and_callbacks(tmp_path):
         },
         "export": {
             "output_dir": str(out_dir),
-            "as_array": False,
             "formats": ["png", "json"],
             "background": 0,
             "facecolor": 255,
@@ -95,7 +94,7 @@ def test_generate_cell_2d_detailed_in_memory_and_callbacks(tmp_path):
 
     assert len(records) == 2
     assert len(completed) == 2
-    assert not any(out_dir.iterdir())
+    assert not out_dir.exists()
     assert progress_events[0][1] == 2
     assert records[0].seed == 7
     assert records[1].seed == 8
@@ -164,10 +163,18 @@ def test_ui_backend_render_metrics_and_exports():
     assert metrics["seed"] == 5
 
     # Export and reload round-trip
-    for ext in ("json", "yaml", "npz"):
+    for ext in ("json", "jsonl", "yaml", "pkl"):
         payload, _ = export_cell_bytes(rec0.final_cell, ext)
         reloaded = load_cell_from_bytes(f"cell.{ext}", payload)
         assert len(reloaded.shapes) == len(rec0.final_cell.shapes)
+
+    npy_bytes, _ = export_cell_bytes(rec0.final_cell, "npy", plot_kwargs={"size": (64, 64), "background": 0, "foreground": 255, "dpi": 72})
+    arr = np.load(io.BytesIO(npy_bytes))
+    assert arr.shape == (1, 64, 64, 3)
+
+    npz_bytes, _ = export_cell_bytes(rec0.final_cell, "npz", plot_kwargs={"size": (64, 64), "background": 0, "foreground": 255, "dpi": 72})
+    with np.load(io.BytesIO(npz_bytes), allow_pickle=False) as archive:
+        assert archive["images"].shape == (1, 64, 64, 3)
 
     zip_bytes = export_batch_zip_bytes(
         records, preset.yaml_text, formats=["json"], plot_kwargs={"size": (64, 64), "background": 0, "foreground": 255, "dpi": 72}
@@ -531,6 +538,92 @@ def test_ui_matrix_and_trim_controls(tmp_path):
     app._on_inspector_sidebar_toggled()
     assert app.state.inspector_sidebar_collapsed is True
     assert app.state.inspector_fullscreen is True
+
+
+def test_ui_batch_parallel_bundle_zip_and_jsonl_inspector():
+    import yaml
+
+    from kanam.ui.backend import load_cells_from_bytes
+
+    raw_cfg = yaml.safe_load(PRESETS["periodic_multiphase"].yaml_text)
+    raw_cfg["num_workers"] = 2
+    raw_cfg["export"]["bundle"] = True
+    raw_cfg["export"]["save_initial"] = True
+    raw_cfg["export"]["save_convergence_plot"] = False
+    raw_cfg["export"]["formats"] = ["npy", "npz", "jsonl"]
+    batch_yaml = yaml.safe_dump(raw_cfg, sort_keys=False)
+
+    val = validate_yaml_text(batch_yaml)
+    assert val.valid
+    assert val.summary["num_workers"] == 2
+    assert val.summary["bundle"] is True
+    assert val.summary["save_initial"] is True
+    assert val.summary["save_convergence_plot"] is False
+    assert val.summary["formats"] == ["npy", "npz", "jsonl"]
+    assert "workers=2" in val.message
+    assert "bundled" in val.message
+
+    completed = []
+    records = run_generation_in_memory(
+        batch_yaml, on_cell_complete=completed.append
+    )
+    assert len(records) == 2
+    assert len(completed) == 2
+    assert [r.index for r in records] == [0, 1]
+
+    zip_bytes = export_batch_zip_bytes(
+        records,
+        batch_yaml,
+        formats=["npy", "npz", "jsonl"],
+        bundle=True,
+        save_initial=True,
+        save_convergence_plot=False,
+        plot_kwargs={
+            "size": (64, 64),
+            "background": 0,
+            "foreground": 255,
+            "dpi": 72,
+        },
+    )
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        names = set(zf.namelist())
+        assert "config.yaml" in names
+        assert "batch.npy" in names
+        assert "batch.npz" in names
+        assert "batch.jsonl" in names
+        assert "initial_batch.npy" in names
+        assert "initial_batch.jsonl" in names
+        assert "fg_variation_0.png" not in names
+
+        arr = np.load(io.BytesIO(zf.read("batch.npy")))
+        assert arr.shape == (2, 64, 64, 3)
+        assert arr.dtype == np.uint8
+
+        jsonl_bytes = zf.read("batch.jsonl")
+        entries = load_cells_from_bytes("batch.jsonl", jsonl_bytes)
+        assert len(entries) == 2
+        assert [e["index"] for e in entries] == [0, 1]
+        assert entries[0]["seed"] == 5
+        assert entries[1]["seed"] == 6
+
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from kanam.ui.app import create_app
+
+    server = get_server(name="test_ui_batch_inspector", client_type="vue3")
+    app = create_app(server=server)
+    app._on_inspector_cell_uploaded(
+        {"name": "batch.jsonl", "content": jsonl_bytes}
+    )
+    assert len(app.state.inspector_cell_items) == 2
+    assert app.state.inspector_metrics["seed"] == 5
+    app.state.inspector_selected_cell_idx = 1
+    app._on_inspector_cell_selected(1)
+    assert app.state.inspector_metrics["seed"] == 6
+    assert "Select Cell in Batch" in app.ui.html
+
 
 
 

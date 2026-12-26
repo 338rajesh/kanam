@@ -7,6 +7,7 @@
 # Metadata & Execution
 # ----------------------------------------------------------------------------
 num_cells: 2
+num_workers: 1 # 1 = sequential, 0 or -1 = all CPUs
 metadata:
   title: kanam-demo
   rng_seed: 5
@@ -68,8 +69,10 @@ solver:
 # ----------------------------------------------------------------------------
 export:
   output_dir: ./scratch/outputs/test_1
-  as_array: false
-  formats: # png, jpg, pdf, json, pkl, yml, npz
+  bundle: false # true = batch.npy / batch.npz / batch.jsonl
+  save_initial: false
+  save_convergence_plot: false
+  formats: # png, jpg, jpeg, pdf, npy, npz, json, jsonl, pkl, pickle, yml, yaml, vtk, vtu, stl
     - png
     - json
     - pdf

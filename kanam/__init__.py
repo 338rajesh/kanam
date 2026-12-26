@@ -69,9 +69,21 @@ Programmatically generate a periodic unit cell:
 >>> final_cell.plot("microstructure.png")
 """
 
+from .batch import (
+    iter_batch_jsonl,
+    load_batch_cells,
+    load_batch_images,
+    load_batch_jsonl,
+)
 from .cell import Cell, CellDomain2D, CellDomain3D
 from .config import KanamConfig
-from .main import generate_cell, generate_cell_2d, generate_cell_3d
+from .main import (
+    CellSummary,
+    generate_batch,
+    generate_cell,
+    generate_cell_2d,
+    generate_cell_3d,
+)
 from .plotter import CellPlotter, CellPlotter3D
 from .profiler import Profiler, profile_function
 from .registry import ShapeRegistry, register_shape
@@ -84,14 +96,20 @@ __all__ = [
     "CellDomain3D",
     "CellPlotter",
     "CellPlotter3D",
+    "CellSummary",
     "KanamConfig",
     "Profiler",
     "Shape3D",
     "ShapeRegistry",
     "Sphere",
+    "generate_batch",
     "generate_cell",
     "generate_cell_2d",
     "generate_cell_3d",
+    "iter_batch_jsonl",
+    "load_batch_cells",
+    "load_batch_images",
+    "load_batch_jsonl",
     "profile_function",
     "register_shape",
 ]

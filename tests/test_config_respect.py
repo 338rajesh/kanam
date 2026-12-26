@@ -48,7 +48,6 @@ def base_config_dict(tmp_path):
         },
         "export": {
             "output_dir": str(out_dir),
-            "as_array": False,
             "formats": ["png", "json"],
             "background": 0,
             "facecolor": 255,
@@ -71,15 +70,12 @@ def test_output_dir_and_image_dimensions_respected(base_config_dict, tmp_path):
     final_json = out_dir / "final_0.json"
     fg_plot = out_dir / "fg_variation_0.png"
 
-    assert initial_png.exists()
+    assert not initial_png.exists()
     assert final_png.exists()
     assert final_json.exists()
-    assert fg_plot.exists()
+    assert not fg_plot.exists()
 
     # Verify image dimensions
-    with Image.open(initial_png) as img:
-        assert img.size == (300, 300)
-
     with Image.open(final_png) as img:
         assert img.size == (300, 300)
 
@@ -89,23 +85,32 @@ def test_output_dir_and_image_dimensions_respected(base_config_dict, tmp_path):
     assert len(cell.shapes) > 0
 
 
-def test_as_array_export_respected(base_config_dict, tmp_path):
+def test_npy_and_npz_image_export_respected(base_config_dict, tmp_path):
     out_dir = tmp_path / "array_output"
     base_config_dict["export"]["output_dir"] = str(out_dir)
-    base_config_dict["export"]["as_array"] = True
+    base_config_dict["export"]["formats"] = ["npy", "npz"]
+    base_config_dict["export"]["save_initial"] = True
     base_config_dict["export"]["image_dimensions"] = [128, 128]
 
     generate_cell_2d(base_config_dict)
 
     initial_npy = out_dir / "initial_0.npy"
     final_npy = out_dir / "final_0.npy"
+    final_npz = out_dir / "final_0.npz"
 
     assert initial_npy.exists()
     assert final_npy.exists()
+    assert final_npz.exists()
 
     arr = np.load(final_npy)
-    assert arr.shape == (128, 128)
+    assert arr.shape == (1, 128, 128, 3)
     assert arr.dtype == np.uint8
+
+    with np.load(final_npz, allow_pickle=False) as archive:
+        assert "images" in archive
+        assert archive["images"].shape == (1, 128, 128, 3)
+        assert archive["images"].dtype == np.uint8
+        np.testing.assert_array_equal(archive["images"], arr)
 
 
 def test_multiple_formats_export_and_load(base_config_dict, tmp_path):
@@ -114,25 +119,26 @@ def test_multiple_formats_export_and_load(base_config_dict, tmp_path):
     base_config_dict["export"]["formats"] = [
         "png",
         "pdf",
+        "npy",
+        "npz",
         "json",
+        "jsonl",
         "yaml",
         "pkl",
-        "npz",
     ]
 
     generate_cell_2d(base_config_dict)
 
-    for ext in ["png", "pdf", "json", "yaml", "pkl", "npz"]:
+    for ext in ["png", "pdf", "npy", "npz", "json", "jsonl", "yaml", "pkl"]:
         final_file = out_dir / f"final_0.{ext}"
         assert final_file.exists(), f"File {final_file} was not exported!"
 
-    # Verify round-trip loading for all data formats
-    for ext in ["json", "yaml", "pkl", "npz"]:
+    # Verify round-trip loading for all structured data formats
+    ref_len = len(Cell.load(out_dir / "final_0.json").shapes)
+    for ext in ["json", "jsonl", "yaml", "pkl"]:
         loaded_cell = Cell.load(out_dir / f"final_0.{ext}")
         assert isinstance(loaded_cell, Cell)
-        assert len(loaded_cell.shapes) == len(
-            Cell.load(out_dir / "final_0.json").shapes
-        )
+        assert len(loaded_cell.shapes) == ref_len
 
 
 def test_adjust_bounds_to_exact_vf(base_config_dict, tmp_path):
@@ -192,5 +198,6 @@ def test_cli_parser_defaults():
     parser = build_parser()
     args = parser.parse_args(["demo/config.yaml"])
     assert args.log is None
+    assert args.workers is None
     assert args.profile is False
     assert args.profile_output is None

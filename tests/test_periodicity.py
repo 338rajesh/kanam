@@ -204,13 +204,13 @@ def test_periodic_cell_serialization(tmp_path):
     assert len(loaded.primary_shapes) == 1
     assert len(loaded.periodic_shapes) == 1
 
-    # Save to NPZ
-    npz_path = tmp_path / "cell_periodic.npz"
-    cell.save(npz_path)
-    loaded_npz = Cell.load(npz_path)
-    assert len(loaded_npz.shapes) == 2
-    assert len(loaded_npz.primary_shapes) == 1
-    assert len(loaded_npz.periodic_shapes) == 1
+    # Save to JSONL
+    jsonl_path = tmp_path / "cell_periodic.jsonl"
+    cell.save(jsonl_path)
+    loaded_jsonl = Cell.load(jsonl_path)
+    assert len(loaded_jsonl.shapes) == 2
+    assert len(loaded_jsonl.primary_shapes) == 1
+    assert len(loaded_jsonl.periodic_shapes) == 1
 
 
 # ============================================================================
@@ -356,8 +356,7 @@ def test_end_to_end_periodic_generation(tmp_path):
         },
         "export": {
             "output_dir": str(tmp_path),
-            "as_array": True,
-            "formats": ["png", "json"],
+            "formats": ["png", "json", "npy"],
             "background": 0,
             "facecolor": 255,
             "image_dimensions": [128, 128],
@@ -376,7 +375,8 @@ def test_end_to_end_periodic_generation(tmp_path):
 
     # Load exported numpy array
     img = np.load(tmp_path / "final_0.npy")
-    assert img.shape == (128, 128)
+    assert img.shape == (1, 128, 128, 3)
+    assert img.dtype == np.uint8
 
     # Verify periodicity: periodic copies should exist
     assert len(final_cell.shapes) >= len(final_cell.primary_shapes)

@@ -202,6 +202,62 @@ def _to_unit_rgb(color: Any) -> tuple[float, float, float]:
     return (r / 255.0, g / 255.0, b / 255.0)
 
 
+def normalize_rgb_image(image: np.ndarray) -> np.ndarray:
+    """
+    Normalize a rendered grayscale, RGB, or RGBA image into ``(H, W, 3)`` ``uint8``.
+    """
+    arr = np.asarray(image)
+    if arr.dtype != np.uint8:
+        arr = arr.astype(np.uint8, copy=False)
+    if arr.ndim == 2:
+        return np.repeat(arr[..., np.newaxis], 3, axis=2)
+    if arr.ndim == 3 and arr.shape[2] == 4:
+        return np.ascontiguousarray(arr[..., :3])
+    if arr.ndim == 3 and arr.shape[2] == 3:
+        return np.ascontiguousarray(arr)
+    raise ValueError(
+        f"Expected rendered image with shape (H, W), (H, W, 3), or (H, W, 4), got {arr.shape}."
+    )
+
+
+def save_rendered_image(
+    image: np.ndarray,
+    path: str | Path,
+    *,
+    dpi: int = 100,
+) -> Path:
+    """
+    Save an already-rendered image array to ``png``, ``jpg``, ``jpeg``, ``pdf``,
+    ``npy``, or ``npz`` without re-rendering the scene.
+
+    For ``.npy`` and ``.npz``, images are normalized to ``(1, H, W, 3)`` ``uint8``.
+    """
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ext = out_path.suffix.lower()
+
+    if ext == ".npy":
+        batched = normalize_rgb_image(image)[np.newaxis, ...]
+        np.save(out_path, batched)
+        return out_path
+    if ext == ".npz":
+        batched = normalize_rgb_image(image)[np.newaxis, ...]
+        np.savez_compressed(out_path, images=batched)
+        return out_path
+
+    from PIL import Image
+
+    arr = np.asarray(image)
+    if arr.dtype != np.uint8:
+        arr = arr.astype(np.uint8, copy=False)
+    img = Image.fromarray(arr)
+    if ext == ".pdf":
+        img.save(out_path, resolution=float(dpi))
+    else:
+        img.save(out_path)
+    return out_path
+
+
 class CellPlotter3D:
     """
     PyVista-based 3D visualization and mesh exporter for 3D and extruded 2D unit cells.
