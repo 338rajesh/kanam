@@ -42,16 +42,30 @@ ALLOWABLE_EXPORT_FORMATS: set[str] = {
     "jpg",
     "jpeg",
     "pdf",
+    "npy",
+    "npz",
     "json",
+    "jsonl",
     "pkl",
     "pickle",
     "yml",
     "yaml",
-    "npz",
     "vtk",
     "vtu",
     "stl",
 }
+
+IMAGE_EXPORT_FORMATS: frozenset[str] = frozenset(
+    {"png", "jpg", "jpeg", "pdf", "npy", "npz"}
+)
+RASTER_FILE_FORMATS: frozenset[str] = frozenset({"png", "jpg", "jpeg", "pdf"})
+IMAGE_ARRAY_FORMATS: frozenset[str] = frozenset({"npy", "npz"})
+DATA_EXPORT_FORMATS: frozenset[str] = frozenset(
+    {"json", "jsonl", "pkl", "pickle", "yaml", "yml", "vtk", "vtu", "stl"}
+)
+ALLOWABLE_COLOR_MODES: frozenset[str] = frozenset(
+    {"rgb", "grayscale", "binary"}
+)
 
 
 # ============================================================================
@@ -459,10 +473,10 @@ class ExportConfig:
     ----------
     output_dir : Path
         Directory on disk where generated cells, plots, and metadata are saved.
-    as_array : bool
-        Whether to export raw rasterized image arrays as NumPy ``.npy`` binaries.
+        Created lazily when files are actually written.
     formats : tuple of str
-        List of target export extensions (e.g. ``('png', 'json')``).
+        List of target export extensions (e.g. ``('png', 'json')`` or
+        ``('npy', 'jsonl')``).
     background : int
         Grayscale background pixel value in $[0, 255]$ (0 = black).
     facecolor : int
@@ -471,15 +485,33 @@ class ExportConfig:
         Image resolution as ``(width, height)`` in pixels.
     dpi : int
         Dots per inch for rendered vector/raster outputs.
+    bundle : bool, optional
+        If ``True``, aggregate all cells into bundled batch outputs
+        (e.g. ``batch.npy``, ``batch.npz``, ``batch.jsonl``) instead of per-cell
+        files (default: ``False``).
+    save_initial : bool, optional
+        Whether to clone, render, and export initial unrelaxed cell states
+        (default: ``False``).
+    save_convergence_plot : bool, optional
+        Whether to render and save ``fg_variation_{i}.png`` convergence plots
+        (default: ``False``).
+    color_mode : {'rgb', 'grayscale', 'binary'}, optional
+        Output image mode for saved images and ``.npy``/``.npz`` arrays
+        (default: ``'rgb'``). All array exports are 4D ``(N, H, W, C)`` ``uint8``
+        (``C=3`` for ``'rgb'``, ``C=1`` for ``'grayscale'`` and ``'binary'``
+        with values in ``{0, 1}``).
     """
 
     output_dir: Path
-    as_array: bool
     formats: tuple[str, ...]
     background: int
     facecolor: int
     image_dimensions: tuple[int, int]
     dpi: int
+    bundle: bool = False
+    save_initial: bool = False
+    save_convergence_plot: bool = False
+    color_mode: str = "rgb"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ExportConfig:
@@ -501,34 +533,77 @@ class ExportConfig:
         ValueError
             If export formats are unrecognized or dimensions are invalid.
         """
-        data = Validator.as_dict(
-            data,
-            keys=[
-                "output_dir",
-                "as_array",
-                "formats",
-                "background",
-                "facecolor",
-                "image_dimensions",
-                "dpi",
-            ],
-            types=[(str, Path), bool, Collection, int, int, Sequence, int],
-            name="export",
-        )
-        data = dict(data)
-        data["output_dir"] = Validator.dir_path(data["output_dir"], mkdir=True)
+        raw = Validator.as_dict(data, name="export")
+        raw_copy = dict(raw)
+        bundle = raw_copy.pop("bundle", False)
+        save_initial = raw_copy.pop("save_initial", False)
+        save_convergence_plot = raw_copy.pop("save_convergence_plot", False)
+        color_mode = raw_copy.pop("color_mode", "rgb")
+        for opt_name, opt_val in (
+            ("export.bundle", bundle),
+            ("export.save_initial", save_initial),
+            ("export.save_convergence_plot", save_convergence_plot),
+        ):
+            if not isinstance(opt_val, bool):
+                raise TypeError(
+                    f"{opt_name} must be a bool, got {type(opt_val).__name__}."
+                )
+        if not isinstance(color_mode, str):
+            raise TypeError(
+                f"export.color_mode must be a string, got {type(color_mode).__name__}."
+            )
+        color_mode_norm = color_mode.strip().lower()
+        if color_mode_norm not in ALLOWABLE_COLOR_MODES:
+            raise ValueError(
+                f"Invalid export.color_mode '{color_mode}'. "
+                f"Allowed values: {sorted(ALLOWABLE_COLOR_MODES)}"
+            )
 
-        invalid_formats = [
-            fmt
-            for fmt in data["formats"]
-            if fmt not in ALLOWABLE_EXPORT_FORMATS
-        ]
+        data = dict(
+            Validator.as_dict(
+                raw_copy,
+                name="export",
+                key_type_map={
+                    "output_dir": (str, Path),
+                    "formats": Collection,
+                    "background": int,
+                    "facecolor": int,
+                    "image_dimensions": Sequence,
+                    "dpi": int,
+                },
+                reject_extra_keys=True,
+            )
+        )
+        data["bundle"] = bundle
+        data["save_initial"] = save_initial
+        data["save_convergence_plot"] = save_convergence_plot
+        data["color_mode"] = color_mode_norm
+        data["output_dir"] = Path(data["output_dir"])
+
+        if isinstance(data["formats"], (str, bytes)):
+            raise TypeError(
+                "export.formats must be a collection of format strings, not a string."
+            )
+        normalized_formats: list[str] = []
+        invalid_formats: list[str] = []
+        seen: set[str] = set()
+        for fmt in data["formats"]:
+            if not isinstance(fmt, str):
+                raise TypeError(
+                    f"Export format entries must be strings, got {type(fmt).__name__}."
+                )
+            fmt_norm = fmt.strip().lower().lstrip(".")
+            if fmt_norm not in ALLOWABLE_EXPORT_FORMATS:
+                invalid_formats.append(fmt)
+            elif fmt_norm not in seen:
+                normalized_formats.append(fmt_norm)
+                seen.add(fmt_norm)
         if invalid_formats:
             raise ValueError(
                 f"Invalid export formats: {invalid_formats}. "
-                f"Allowed formats: {ALLOWABLE_EXPORT_FORMATS}"
+                f"Allowed formats: {sorted(ALLOWABLE_EXPORT_FORMATS)}"
             )
-        data["formats"] = tuple(data["formats"])
+        data["formats"] = tuple(normalized_formats)
 
         data["background"] = Validator.as_int(
             data["background"],
@@ -601,6 +676,10 @@ class KanamConfig:
         Initialisation sampler and NM-SPG optimization parameters.
     export : ExportConfig
         Output directory and export formats.
+    num_workers : int, optional
+        Number of worker processes for parallel cell generation. ``1`` runs
+        sequentially in-process; ``0`` or ``-1`` uses all available CPU cores
+        (default: ``1``).
     custom_shapes : tuple of str, optional
         Paths to external Python files defining custom shape classes (default: ()).
     """
@@ -612,6 +691,7 @@ class KanamConfig:
     packing: PackingConfig
     solver: SolverConfig
     export: ExportConfig
+    num_workers: int = 1
     custom_shapes: tuple[str, ...] = ()
 
     @property
@@ -664,6 +744,15 @@ class KanamConfig:
                     p_obj = (base_dir / p_obj).resolve()
                 ShapeRegistry.load_file(p_obj)
 
+        raw_num_workers = data_copy.pop("num_workers", 1)
+        if isinstance(raw_num_workers, bool) or not isinstance(raw_num_workers, int):
+            raise TypeError(
+                f"num_workers must be an integer, got {type(raw_num_workers).__name__}."
+            )
+        num_workers = Validator.as_int(
+            raw_num_workers, low=-1, name="num_workers"
+        )
+
         data_validated = Validator.as_dict(
             data_copy,
             name="Kanam Config",
@@ -702,6 +791,7 @@ class KanamConfig:
 
         return cls(
             num_cells=num_cells,
+            num_workers=num_workers,
             metadata=metadata,
             domain=domain,
             shapes=shapes,
@@ -749,3 +839,67 @@ class KanamConfig:
                 "Expecting a str or pathlib.Path or dict"
             )
         return cls.from_dict(data, base_dir=base_dir)
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Serialize this validated configuration back into a plain YAML/JSON-compatible dict.
+        """
+        data: dict[str, Any] = {
+            "num_cells": self.num_cells,
+            "num_workers": self.num_workers,
+            "metadata": {
+                "title": self.metadata.title,
+                "rng_seed": self.metadata.rng_seed,
+                "log_level": self.metadata.log_level,
+            },
+            "domain": {
+                "shape": self.domain.shape,
+                "bounds": {
+                    k: float(v) for k, v in self.domain.bounds.bounds.items()
+                },
+            },
+            "shapes": [
+                {
+                    "name": s.name,
+                    "volume_fraction": float(s.volume_fraction),
+                    "params": {
+                        p_name: (
+                            f"{p_val.distribution}({p_val.loc}, {p_val.scale})"
+                            if isinstance(p_val, DistributionSpec)
+                            else float(p_val)
+                        )
+                        for p_name, p_val in s.params.items()
+                    },
+                }
+                for s in self.shapes
+            ],
+            "packing": {
+                "periodicity": self.packing.periodicity,
+                "min_gap_ratio": float(self.packing.min_gap_ratio),
+                "proj_buffer_ratio": (
+                    float(self.packing.proj_buffer_ratio)
+                    if self.packing.proj_buffer_ratio is not None
+                    else None
+                ),
+                "adjust_bounds_to_exact_vf": self.packing.adjust_bounds_to_exact_vf,
+            },
+            "solver": {
+                "init_method": self.solver.init_method,
+                "optimiser": dict(self.solver.optimiser),
+            },
+            "export": {
+                "output_dir": str(self.export.output_dir),
+                "bundle": self.export.bundle,
+                "save_initial": self.export.save_initial,
+                "save_convergence_plot": self.export.save_convergence_plot,
+                "color_mode": self.export.color_mode,
+                "formats": list(self.export.formats),
+                "background": self.export.background,
+                "facecolor": self.export.facecolor,
+                "image_dimensions": list(self.export.image_dimensions),
+                "dpi": self.export.dpi,
+            },
+        }
+        if self.custom_shapes:
+            data["custom_shapes"] = list(self.custom_shapes)
+        return data

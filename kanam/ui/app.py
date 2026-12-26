@@ -42,7 +42,7 @@ from .backend import (
     compute_cell_metrics,
     export_batch_zip_bytes,
     export_cell_bytes,
-    load_cell_from_bytes,
+    load_cells_from_bytes,
     populate_3d_plotter,
     preview_initial_cells,
     render_cell_png_bytes,
@@ -63,7 +63,9 @@ def _create_pyvista_plotter() -> Any | None:
         import pyvista as pv
 
         pv.OFF_SCREEN = True
-        return pv.Plotter(off_screen=True)
+        pl = pv.Plotter(off_screen=True)
+        pl.show_axes()
+        return pl
     except ModuleNotFoundError:
         return None
 
@@ -95,6 +97,7 @@ class KanamApp(TrameApp):
         self._records: list[CellGenerationRecord] = []
         self._preview_cells: list[Cell] = []
         self._inspector_cell: Cell | None = None
+        self._inspector_cells: list[dict[str, Any]] = []
         self._cancel_event = threading.Event()
         self._last_ui_refresh = 0.0
         self._studio_plotter = _create_pyvista_plotter()
@@ -176,6 +179,8 @@ class KanamApp(TrameApp):
                 "inspector_custom_filename": "",
                 "inspector_custom_code": "",
                 "inspector_filename": "",
+                "inspector_cell_items": [],
+                "inspector_selected_cell_idx": 0,
                 "inspector_error": "",
                 "inspector_periodic_tile": False,
                 "inspector_contact_circles": False,
@@ -794,10 +799,20 @@ class KanamApp(TrameApp):
         """
         if not self._records:
             return b""
+        summary = self.state.config_summary or {}
+        formats = summary.get("formats") or ["png", "json"]
+        if not formats:
+            formats = ["png", "json"]
         return export_batch_zip_bytes(
             self._records,
             self.state.yaml_text,
-            formats=["png", "json"],
+            formats=list(formats),
+            bundle=bool(summary.get("bundle", False)),
+            save_initial=bool(summary.get("save_initial", False)),
+            save_convergence_plot=bool(
+                summary.get("save_convergence_plot", False)
+            ),
+            color_mode=str(summary.get("color_mode", "rgb")),
             plot_kwargs=self._current_plot_style(),
         )
 
@@ -839,7 +854,7 @@ class KanamApp(TrameApp):
         if cf is None:
             return
         try:
-            cell = load_cell_from_bytes(
+            entries = load_cells_from_bytes(
                 cf.name or "cell.json",
                 cf.content,
                 custom_shape_filename=(
@@ -851,7 +866,20 @@ class KanamApp(TrameApp):
                     or self.state.custom_shape_code
                 ),
             )
-            self._inspector_cell = cell
+            self._inspector_cells = entries
+            self._inspector_cell = entries[0]["cell"]
+            self.state.inspector_cell_items = [
+                {
+                    "title": (
+                        f"Cell {e['index']}"
+                        + (f" (seed {e['seed']})" if e.get("seed") is not None else "")
+                        + (f" [{e['status']}]" if e.get("status") else "")
+                    ),
+                    "value": pos,
+                }
+                for pos, e in enumerate(entries)
+            ]
+            self.state.inspector_selected_cell_idx = 0
             self.state.inspector_filename = cf.name or "cell.json"
             self.state.inspector_error = ""
             self.state.has_inspector_cell = True
@@ -860,6 +888,20 @@ class KanamApp(TrameApp):
             self.state.inspector_error = f"Failed to load cell: {exc}"
         finally:
             self.state.inspector_cell_upload = None
+
+    @change("inspector_selected_cell_idx")
+    def _on_inspector_cell_selected(
+        self, inspector_selected_cell_idx: Any, **_kwargs: Any
+    ) -> None:
+        if not self._inspector_cells:
+            return
+        try:
+            pos = int(inspector_selected_cell_idx)
+        except (TypeError, ValueError):
+            return
+        if 0 <= pos < len(self._inspector_cells):
+            self._inspector_cell = self._inspector_cells[pos]["cell"]
+            self.refresh_inspector_view()
 
     def _inspector_plot_kwargs(self) -> dict[str, Any]:
         def _parse_color(raw: Any, default: int) -> Any:
@@ -963,9 +1005,19 @@ class KanamApp(TrameApp):
             )
             self.state.inspector_image_url = bytes_to_data_url(png)
 
-        self.state.inspector_metrics = compute_cell_metrics(
-            self._inspector_cell
-        )
+        metrics = compute_cell_metrics(self._inspector_cell)
+        if self._inspector_cells:
+            try:
+                pos = int(self.state.inspector_selected_cell_idx or 0)
+            except (TypeError, ValueError):
+                pos = 0
+            if 0 <= pos < len(self._inspector_cells):
+                entry = self._inspector_cells[pos]
+                if entry.get("seed") is not None:
+                    metrics["seed"] = entry["seed"]
+                if entry.get("status"):
+                    metrics["status"] = entry["status"]
+        self.state.inspector_metrics = metrics
         self.state.has_inspector_cell = True
 
     @change(
@@ -1657,8 +1709,8 @@ class KanamApp(TrameApp):
                             )
                             v3.VFileInput(
                                 v_model=("inspector_cell_upload", None),
-                                label="Upload Cell (.json, .yaml, .pkl, .npz)",
-                                accept=".json,.yaml,.yml,.pkl,.pickle,.npz",
+                                label="Upload Cell (.json, .jsonl, .yaml, .pkl)",
+                                accept=".json,.jsonl,.yaml,.yml,.pkl,.pickle",
                                 variant="outlined",
                                 density="compact",
                                 prepend_icon="",
@@ -1672,6 +1724,18 @@ class KanamApp(TrameApp):
                                 density="compact",
                                 text=("'Loaded: ' + inspector_filename",),
                                 classes="mt-3",
+                            )
+                            v3.VSelect(
+                                v_if="inspector_cell_items.length > 1",
+                                v_model=("inspector_selected_cell_idx", 0),
+                                items=("inspector_cell_items", []),
+                                item_title="title",
+                                item_value="value",
+                                label="Select Cell in Batch",
+                                variant="outlined",
+                                density="compact",
+                                hide_details=True,
+                                classes="mt-2",
                             )
                             v3.VAlert(
                                 v_if="inspector_error",
@@ -1745,7 +1809,7 @@ class KanamApp(TrameApp):
                             tile_state_key="inspector_periodic_tile",
                             circles_state_key="inspector_contact_circles",
                             fullscreen_state_key="inspector_fullscreen",
-                            empty_message="Upload a saved .json, .yaml, .pkl, or .npz cell file on the left to inspect and re-export it.",
+                            empty_message="Upload a saved .json, .jsonl, .yaml, or .pkl cell file on the left to inspect and re-export it.",
                             on_render_refresh=self.refresh_inspector_view,
                         )
 
@@ -1799,7 +1863,9 @@ class KanamApp(TrameApp):
                     ("PNG", "png", "image/png"),
                     ("PDF", "pdf", "application/pdf"),
                     ("JSON", "json", "application/json"),
+                    ("JSONL", "jsonl", "application/x-ndjson"),
                     ("YAML", "yaml", "text/yaml"),
+                    ("NPY", "npy", "application/octet-stream"),
                     ("NPZ", "npz", "application/octet-stream"),
                 ]
                 for label, fmt, mime in base_formats:

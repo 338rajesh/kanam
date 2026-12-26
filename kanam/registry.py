@@ -9,6 +9,7 @@ geometric inclusion types extending :class:`gbox.Shape2D`.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import sys
 from collections.abc import Callable
@@ -261,18 +262,21 @@ class ShapeRegistry:
                 f"Custom shape file not found: {file_path}"
             )
 
-        module_name = (
-            f"kanam_custom_{file_path.stem}_{abs(hash(str(file_path)))}"
-        )
-        spec = importlib.util.spec_from_file_location(
-            module_name, str(file_path)
-        )
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Cannot load module spec from '{file_path}'")
+        path_digest = hashlib.sha256(str(file_path).encode("utf-8")).hexdigest()[:16]
+        module_name = f"kanam_custom_{file_path.stem}_{path_digest}"
+        existing_mod = sys.modules.get(module_name)
+        if existing_mod is not None:
+            mod = existing_mod
+        else:
+            spec = importlib.util.spec_from_file_location(
+                module_name, str(file_path)
+            )
+            if spec is None or spec.loader is None:
+                raise ImportError(f"Cannot load module spec from '{file_path}'")
 
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[module_name] = mod
-        spec.loader.exec_module(mod)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[module_name] = mod
+            spec.loader.exec_module(mod)
 
         # Inspect classes defined in this module
         registered_names: list[str] = []

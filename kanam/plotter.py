@@ -202,6 +202,125 @@ def _to_unit_rgb(color: Any) -> tuple[float, float, float]:
     return (r / 255.0, g / 255.0, b / 255.0)
 
 
+def normalize_rgb_image(image: np.ndarray) -> np.ndarray:
+    """
+    Normalize a rendered grayscale, RGB, or RGBA image into ``(H, W, 3)`` ``uint8``.
+    """
+    arr = np.asarray(image)
+    if arr.dtype != np.uint8:
+        arr = arr.astype(np.uint8, copy=False)
+    if arr.ndim == 2:
+        return np.repeat(arr[..., np.newaxis], 3, axis=2)
+    if arr.ndim == 3 and arr.shape[2] == 1:
+        return np.repeat(arr, 3, axis=2)
+    if arr.ndim == 3 and arr.shape[2] == 4:
+        return np.ascontiguousarray(arr[..., :3])
+    if arr.ndim == 3 and arr.shape[2] == 3:
+        return np.ascontiguousarray(arr)
+    raise ValueError(
+        f"Expected rendered image with shape (H, W), (H, W, 1), (H, W, 3), or (H, W, 4), got {arr.shape}."
+    )
+
+
+def convert_image_mode(
+    image: np.ndarray,
+    color_mode: str = "rgb",
+    *,
+    background: int = 0,
+    foreground: int = 255,
+) -> np.ndarray:
+    """
+    Convert a rendered image into a contiguous 3D ``(H, W, C)`` ``uint8`` array.
+
+    - ``'rgb'``: shape ``(H, W, 3)``, values ``0..255``.
+    - ``'grayscale'``: shape ``(H, W, 1)``, values ``0..255``.
+    - ``'binary'``: shape ``(H, W, 1)``, values ``{0, 1}`` (thresholded at the
+      midpoint between ``background`` and ``foreground``, with foreground = 1).
+    """
+    mode = color_mode.strip().lower()
+    if mode == "rgb":
+        return normalize_rgb_image(image)
+
+    arr = np.asarray(image)
+    if arr.dtype != np.uint8:
+        arr = arr.astype(np.uint8, copy=False)
+    if arr.ndim == 2:
+        gray = arr
+    elif arr.ndim == 3 and arr.shape[2] == 1:
+        gray = arr[..., 0]
+    elif arr.ndim == 3 and arr.shape[2] in (3, 4):
+        rgb = arr[..., :3].astype(np.float32)
+        gray = np.rint(
+            0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+        ).astype(np.uint8)
+    else:
+        raise ValueError(
+            f"Expected rendered image with shape (H, W), (H, W, 1), (H, W, 3), or (H, W, 4), got {arr.shape}."
+        )
+
+    if mode == "grayscale":
+        return np.ascontiguousarray(gray[..., np.newaxis])
+    if mode == "binary":
+        threshold = (float(background) + float(foreground)) * 0.5
+        if foreground >= background:
+            mask = (gray >= threshold).astype(np.uint8)
+        else:
+            mask = (gray <= threshold).astype(np.uint8)
+        return np.ascontiguousarray(mask[..., np.newaxis])
+    raise ValueError(
+        f"Unsupported color_mode '{color_mode}'. Expected 'rgb', 'grayscale', or 'binary'."
+    )
+
+
+def save_rendered_image(
+    image: np.ndarray,
+    path: str | Path,
+    *,
+    dpi: int = 100,
+    color_mode: str = "rgb",
+    background: int = 0,
+    foreground: int = 255,
+) -> Path:
+    """
+    Save an already-rendered image array to ``png``, ``jpg``, ``jpeg``, ``pdf``,
+    ``webp``, ``npy``, or ``npz`` without re-rendering the scene.
+
+    For ``.npy`` and ``.npz``, images are saved as 4D ``(1, H, W, C)`` ``uint8``
+    (``C=3`` for ``'rgb'``, ``C=1`` for ``'grayscale'`` and ``'binary'`` with
+    values in ``{0, 1}``). For raster image files, ``'binary'`` masks are scaled
+    to ``{0, 255}`` so saved images remain viewable.
+    """
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ext = out_path.suffix.lower()
+    mode = color_mode.strip().lower()
+    converted = convert_image_mode(
+        image, mode, background=background, foreground=foreground
+    )
+
+    if ext == ".npy":
+        np.save(out_path, converted[np.newaxis, ...])
+        return out_path
+    if ext == ".npz":
+        np.savez_compressed(out_path, images=converted[np.newaxis, ...])
+        return out_path
+
+    from PIL import Image
+
+    if converted.shape[2] == 1:
+        frame = converted[..., 0]
+        if mode == "binary":
+            frame = (frame * 255).astype(np.uint8)
+        img = Image.fromarray(frame)
+    else:
+        img = Image.fromarray(converted)
+    if ext == ".pdf":
+        img.save(out_path, resolution=float(dpi))
+    else:
+        img.save(out_path)
+    return out_path
+
+
 class CellPlotter3D:
     """
     PyVista-based 3D visualization and mesh exporter for 3D and extruded 2D unit cells.

@@ -247,7 +247,6 @@ solver:
 
 export:
   output_dir: ./output_circles
-  as_array: false
   formats:
     - png
     - json
@@ -304,7 +303,6 @@ solver:
 
 export:
   output_dir: ./output_multiphase
-  as_array: false
   formats:
     - png
     - json
@@ -372,7 +370,6 @@ solver:
 
 export:
   output_dir: ./output_cshape
-  as_array: false
   formats:
     - png
     - json
@@ -425,7 +422,6 @@ solver:
 
 export:
   output_dir: ./output_3d_spheres
-  as_array: false
   formats:
     - png
     - json

@@ -271,9 +271,20 @@ def build_3d_viewport(
                 add_menu=True,
                 collapse_menu=True,
             )
+            def _sync_widgets_and_update(*args: Any, **kwargs: Any) -> Any:
+                active_widgets = [
+                    ren.axes_widget
+                    for ren in plotter.renderers
+                    if getattr(ren, "axes_widget", None) is not None
+                ]
+                view._widgets = active_widgets
+                kwargs.setdefault("widgets", active_widgets)
+                return view.update(*args, **kwargs)
+
             view_hooks: dict[str, Any] = {
-                "update": view.update,
+                "update": _sync_widgets_and_update,
                 "reset_camera": view.reset_camera,
+                "get_widgets": view.get_widgets,
             }
 
         v3.VDivider()

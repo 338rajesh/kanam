@@ -11,15 +11,25 @@ Synopsis
 
 .. code-block:: bash
 
-   kanam [-h] [--log {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
-              [--profile] [--profile-output PROFILE_OUTPUT]
-              [--profile-lines PROFILE_LINES]
-              [--profile-sort {cumulative,time,calls}]
-              [--custom-shapes [CUSTOM_SHAPES ...]]
-              config_file
+   kanam generate [-h] [-o OUTPUT_DIR] [--workers WORKERS] [--progress]
+                  [--log {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+                  [--profile] [--profile-output PROFILE_OUTPUT]
+                  [--profile-lines PROFILE_LINES]
+                  [--profile-sort {cumulative,time,calls}]
+                  [--custom-shapes [CUSTOM_SHAPES ...]]
+                  config_file
 
-Arguments
-=========
+   kanam export [-h] [-o OUTPUT_DIR] [-f {png,jpg,jpeg,webp}]
+                [--prefix PREFIX] [--key KEY]
+                [--range RANGE | --indices INDICES]
+                [--workers WORKERS] [--compress-level COMPRESS_LEVEL]
+                [--quality QUALITY] [--overwrite]
+                input_file
+
+Command: ``generate``
+=====================
+
+Generates 2D or 3D unit cells from a YAML/JSON configuration file (supports sequential or parallel execution and bundled outputs).
 
 Positional Arguments
 --------------------
@@ -31,10 +41,21 @@ Positional Arguments
 
     .. code-block:: bash
 
-       kanam path/to/config.yaml
+       kanam generate path/to/config.yaml
 
 Options and Flags
 -----------------
+
+``-o OUTPUT_DIR, --output-dir OUTPUT_DIR``
+    Override ``export.output_dir`` from the configuration file. The effective
+    configuration used for the run is also saved to ``<output_dir>/config.yaml``
+    for reproducibility.
+
+``--workers WORKERS``
+    Override ``num_workers`` from the configuration file (``1`` = sequential, ``0`` or ``-1`` = all available CPUs).
+
+``--progress``
+    Display a single-line progress bar (completed count, ok/fail tally, throughput, elapsed time, and ETA) and suppress per-iteration and per-cell log noise.
 
 ``--log {DEBUG, INFO, WARNING, ERROR, CRITICAL}``
     Override the logging verbosity level for the run. If omitted, Kanam uses the ``metadata.log_level`` defined in the configuration file. Case-insensitive.
@@ -43,7 +64,7 @@ Options and Flags
 
     .. code-block:: bash
 
-       kanam config.yaml --log debug
+       kanam generate config.yaml --log debug
 
 ``--custom-shapes [CUSTOM_SHAPES ...]``
     Optional list of paths to Python files defining custom subclasses of ``gbox.Shape2D`` or ``kanam.Shape3D``. Dynamically imports and registers the shape classes prior to configuration parsing.
@@ -52,7 +73,7 @@ Options and Flags
 
     .. code-block:: bash
 
-       kanam config.yaml --custom-shapes my_shapes.py extra_shapes.py
+       kanam generate config.yaml --custom-shapes my_shapes.py extra_shapes.py
 
 ``--profile``
     Enable execution profiling using Python's deterministic ``cProfile`` engine. Captures function call frequencies, per-call execution times, and cumulative durations. On completion, prints a formatted bottleneck report table to stdout.
@@ -61,7 +82,7 @@ Options and Flags
 
     .. code-block:: bash
 
-       kanam config.yaml --profile
+       kanam generate config.yaml --profile
 
 ``--profile-output PROFILE_OUTPUT``
     Filesystem destination path for the binary profile data file. Defaults to ``<export.output_dir>/kanam.prof`` if not explicitly provided.
@@ -70,7 +91,7 @@ Options and Flags
 
     .. code-block:: bash
 
-       kanam config.yaml --profile --profile-output ./perf.prof
+       kanam generate config.yaml --profile --profile-output ./perf.prof
 
 ``--profile-lines PROFILE_LINES``
     Number of top bottleneck functions to display in the console summary table (default: ``25``).
@@ -79,7 +100,7 @@ Options and Flags
 
     .. code-block:: bash
 
-       kanam config.yaml --profile --profile-lines 15
+       kanam generate config.yaml --profile --profile-lines 15
 
 ``--profile-sort {cumulative, time, calls}``
     Sorting metric for the terminal profiling report (default: ``cumulative``):
@@ -92,10 +113,21 @@ Options and Flags
 
     .. code-block:: bash
 
-       kanam config.yaml --profile --profile-sort time
+       kanam generate config.yaml --profile --profile-sort time
 
 ``-h, --help``
     Display standard command help message and exit.
+
+Command: ``export``
+===================
+
+Streams and exports raster image files (``png``, ``jpg``, ``jpeg``, ``webp``) from a bundled ``.npz`` or ``.npy`` batch image archive in O(1) memory per worker.
+
+Example:
+
+.. code-block:: bash
+
+   kanam export path/to/batch.npz -o ./imgs --format png --range 0:100 --workers 4
 
 Output Directory Structure
 ==========================

@@ -162,7 +162,7 @@ def test_3d_periodicity_26_neighbors_and_cell_roundtrip(tmp_path):
     assert len(p_cell.periodic_shapes) == 7
     assert len(p_cell.shapes) == 8
 
-    for ext in ("json", "yaml", "pkl", "npz"):
+    for ext in ("json", "jsonl", "yaml", "pkl"):
         fp = tmp_path / f"cell3d.{ext}"
         p_cell.save(fp, overwrite=True)
         loaded = Cell.load(fp)
@@ -368,8 +368,8 @@ def test_3d_spheres_config_generation_and_cli(tmp_path, monkeypatch):
         },
         "export": {
             "output_dir": str(out_dir),
-            "as_array": False,
-            "formats": ["json", "npz"],
+            "formats": ["json", "jsonl"],
+            "save_convergence_plot": True,
             "background": 20,
             "facecolor": 235,
             "image_dimensions": [128, 128],
@@ -383,11 +383,11 @@ def test_3d_spheres_config_generation_and_cli(tmp_path, monkeypatch):
     with open(cfg_path, "w") as f:
         yaml.safe_dump(cfg_dict, f)
 
-    monkeypatch.setattr(sys, "argv", ["kanam", str(cfg_path)])
+    monkeypatch.setattr(sys, "argv", ["kanam", "generate", str(cfg_path)])
     main()
 
     assert (out_dir / "final_0.json").exists()
-    assert (out_dir / "final_0.npz").exists()
+    assert (out_dir / "final_0.jsonl").exists()
     assert (out_dir / "fg_variation_0.png").exists()
 
     loaded = Cell.load(out_dir / "final_0.json")
@@ -568,7 +568,6 @@ def test_3d_nonperiodic_projection_6dof_solve_and_generate_cell_3d(tmp_path):
         "solver": {"init_method": "lhs", "optimiser": {"name": "nmspg", "iter_max": 100}},
         "export": {
             "output_dir": str(tmp_path / "g3d"),
-            "as_array": False,
             "formats": ["json"],
             "background": 0,
             "facecolor": 255,

@@ -162,8 +162,8 @@ def test_cell_save_and_load(tmp_path):
     )
     cell = Cell(dom, Inclusions2D([c, e]))
 
-    # Test all supported formats
-    for ext in [".json", ".yaml", ".yml", ".pkl", ".pickle", ".npz"]:
+    # Test all supported structured formats
+    for ext in [".json", ".jsonl", ".yaml", ".yml", ".pkl", ".pickle"]:
         file_path = tmp_path / f"cell_test{ext}"
         saved_path = cell.save(file_path)
         assert saved_path == file_path
@@ -196,11 +196,17 @@ def test_cell_save_and_load(tmp_path):
     with pytest.raises(ValueError):
         Cell.load(invalid_file)
 
-    # Corrupt npz missing cell_json
-    corrupt_npz = tmp_path / "corrupt.npz"
-    np.savez(corrupt_npz, dummy=np.array([1, 2, 3]))
-    with pytest.raises(ValueError, match="does not contain valid Cell data"):
-        Cell.load(corrupt_npz)
+    # Empty jsonl raises ValueError
+    empty_jsonl = tmp_path / "empty.jsonl"
+    empty_jsonl.write_text("")
+    with pytest.raises(ValueError, match="empty"):
+        Cell.load(empty_jsonl)
+
+    # NPZ is reserved for image arrays, not structured Cell data
+    img_npz = tmp_path / "images.npz"
+    np.savez(img_npz, images=np.zeros((1, 8, 8, 3), dtype=np.uint8))
+    with pytest.raises(ValueError):
+        Cell.load(img_npz)
 
 
 def test_cell_plot_array(tmp_path):
