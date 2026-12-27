@@ -1481,19 +1481,25 @@ def build_parser() -> argparse.ArgumentParser:
     # ------------------------------------------------------------------
     exp_parser = subparsers.add_parser(
         "export",
-        help="Export raster image files from a bundled .npz or .npy batch archive.",
+        help=(
+            "Export images from a bundled .npz/.npy archive, or faithfully "
+            "re-render a .jsonl batch into .npz/.npy/raster images at any resolution."
+        ),
     )
     exp_parser.add_argument(
         "input_file",
         type=str,
-        help="Path to a bundled .npz or .npy batch image file.",
+        help="Path to a bundled .npz/.npy image archive or .jsonl batch file.",
     )
     exp_parser.add_argument(
         "-o",
         "--output-dir",
         type=str,
         default=None,
-        help="Destination directory (default: <input_stem>_images next to input).",
+        help=(
+            "Destination directory (or .npz/.npy file path for .jsonl -> array export). "
+            "Defaults to <input_stem>_images (or <input_stem>_<W>x<H>.<fmt> for .jsonl)."
+        ),
     )
     exp_parser.add_argument(
         "-f",
@@ -1501,20 +1507,59 @@ def build_parser() -> argparse.ArgumentParser:
         dest="fmt",
         type=str,
         default="png",
-        choices=["png", "jpg", "jpeg", "webp"],
-        help="Output image format (default: png).",
+        choices=["png", "jpg", "jpeg", "webp", "npy", "npz"],
+        help="Output format (default: png). npy/npz require a .jsonl input.",
     )
     exp_parser.add_argument(
         "--prefix",
         type=str,
-        default="cell",
-        help="Output filename prefix (default: cell).",
+        default=None,
+        help="Output filename prefix (default: cell for images, batch for npy/npz).",
     )
     exp_parser.add_argument(
         "--key",
         type=str,
         default="images",
         help="Array key inside .npz archive (default: images).",
+    )
+    exp_parser.add_argument(
+        "--size",
+        nargs=2,
+        type=int,
+        metavar=("WIDTH", "HEIGHT"),
+        default=(512, 512),
+        help="Target pixel dimensions when re-rendering from .jsonl (default: 512 512).",
+    )
+    exp_parser.add_argument(
+        "--color-mode",
+        type=str,
+        default="rgb",
+        choices=["rgb", "grayscale", "binary"],
+        help="Color mode when re-rendering from .jsonl (default: rgb).",
+    )
+    exp_parser.add_argument(
+        "--background",
+        type=int,
+        default=0,
+        help="Grayscale background value 0-255 for .jsonl re-rendering (default: 0).",
+    )
+    exp_parser.add_argument(
+        "--facecolor",
+        type=int,
+        default=255,
+        help="Grayscale foreground value 0-255 for .jsonl re-rendering (default: 255).",
+    )
+    exp_parser.add_argument(
+        "--dpi",
+        type=int,
+        default=100,
+        help="Rendering DPI for .jsonl re-rendering (default: 100).",
+    )
+    exp_parser.add_argument(
+        "--custom-shapes",
+        nargs="*",
+        default=None,
+        help="Optional custom shape Python files needed when loading .jsonl records.",
     )
     sel_group = exp_parser.add_mutually_exclusive_group()
     sel_group.add_argument(
@@ -1534,7 +1579,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--workers",
         type=int,
         default=1,
-        help="Thread count for parallel image encoding (default: 1; 0/-1 = all CPUs).",
+        help=(
+            "Worker count: threads for .npz/.npy extraction, processes for .jsonl "
+            "re-rendering (default: 1; 0/-1 = all CPUs)."
+        ),
+    )
+    exp_parser.add_argument(
+        "--progress",
+        action="store_true",
+        help="Show a single-line progress bar during .jsonl re-rendering.",
     )
     exp_parser.add_argument(
         "--compress-level",
@@ -1551,7 +1604,7 @@ def build_parser() -> argparse.ArgumentParser:
     exp_parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Overwrite existing image files in output directory.",
+        help="Overwrite existing output file(s).",
     )
     return parser
 
@@ -1578,37 +1631,112 @@ def main() -> None:
     elif args.command == "export":
         from .batch import (
             _inspect_batch_image_header,
+            count_jsonl_records,
             export_batch_images,
             parse_indices_spec,
             parse_range_spec,
+            render_batch_jsonl,
         )
 
         input_path = Path(args.input_file)
-        out_dir = (
-            Path(args.output_dir)
-            if args.output_dir is not None
-            else input_path.parent / f"{input_path.stem}_images"
-        )
-        indices: list[int] | None = None
-        if args.range_spec is not None or args.indices is not None:
-            n_total, _, _, _ = _inspect_batch_image_header(
-                input_path, key=args.key
-            )
+        ext = input_path.suffix.lower()
+
+        if ext == ".jsonl":
+            indices: list[int] | None = None
+            n_total = count_jsonl_records(input_path)
             if args.range_spec is not None:
                 indices = parse_range_spec(args.range_spec, n_total)
-            else:
+            elif args.indices is not None:
                 indices = parse_indices_spec(args.indices, n_total)
 
-        paths = export_batch_images(
-            input_path,
-            out_dir,
-            fmt=args.fmt,
-            prefix=args.prefix,
-            key=args.key,
-            indices=indices,
-            num_workers=args.workers,
-            overwrite=args.overwrite,
-            compress_level=args.compress_level,
-            quality=args.quality,
-        )
-        print(f"Exported {len(paths)} image(s) to {out_dir}")
+            width, height = int(args.size[0]), int(args.size[1])
+            is_array_fmt = args.fmt in ("npy", "npz")
+            if args.output_dir is not None:
+                out_target = Path(args.output_dir)
+            elif is_array_fmt:
+                out_target = (
+                    input_path.parent
+                    / f"{input_path.stem}_{width}x{height}.{args.fmt}"
+                )
+            else:
+                out_target = (
+                    input_path.parent / f"{input_path.stem}_{width}x{height}_images"
+                )
+
+            expected = len(indices) if indices is not None else n_total
+            bar = (
+                _BatchProgressBar(expected, label="Rendering")
+                if args.progress
+                else None
+            )
+            aborted = False
+            if bar is not None:
+                bar.start()
+            try:
+                paths = render_batch_jsonl(
+                    input_path,
+                    out_target,
+                    fmt=args.fmt,
+                    prefix=args.prefix,
+                    size=(width, height),
+                    color_mode=args.color_mode,
+                    background=args.background,
+                    foreground=args.facecolor,
+                    dpi=args.dpi,
+                    indices=indices,
+                    custom_shapes=args.custom_shapes,
+                    num_workers=args.workers,
+                    overwrite=args.overwrite,
+                    compress_level=args.compress_level,
+                    quality=args.quality,
+                    on_progress=(
+                        (lambda _done, _tot: bar.update("success"))
+                        if bar is not None
+                        else None
+                    ),
+                )
+            except BaseException:
+                aborted = True
+                raise
+            finally:
+                if bar is not None:
+                    bar.finish(aborted=aborted)
+
+            if is_array_fmt and paths:
+                print(f"Rendered {expected} cell(s) to {paths[0]}")
+            else:
+                print(f"Exported {len(paths)} image(s) to {out_target}")
+        else:
+            if args.fmt in ("npy", "npz"):
+                parser.error(
+                    f"Output format '{args.fmt}' is only supported for .jsonl inputs "
+                    f"(got '{input_path.name}')."
+                )
+            out_dir = (
+                Path(args.output_dir)
+                if args.output_dir is not None
+                else input_path.parent / f"{input_path.stem}_images"
+            )
+            indices = None
+            if args.range_spec is not None or args.indices is not None:
+                n_total, _, _, _ = _inspect_batch_image_header(
+                    input_path, key=args.key
+                )
+                if args.range_spec is not None:
+                    indices = parse_range_spec(args.range_spec, n_total)
+                else:
+                    indices = parse_indices_spec(args.indices, n_total)
+
+            paths = export_batch_images(
+                input_path,
+                out_dir,
+                fmt=args.fmt,
+                prefix=args.prefix or "cell",
+                key=args.key,
+                indices=indices,
+                num_workers=args.workers,
+                overwrite=args.overwrite,
+                compress_level=args.compress_level,
+                quality=args.quality,
+            )
+            print(f"Exported {len(paths)} image(s) to {out_dir}")

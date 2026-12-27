@@ -555,3 +555,137 @@ def test_cli_generate_progress_bar_suppresses_logs(
     assert "3/3 (100.0%)" in par_captured.out
     assert "done" in par_captured.out
     assert "cell 0" not in par_captured.err
+
+
+def test_cli_export_rerender_from_jsonl(tmp_path, monkeypatch, capsys):
+    from kanam.batch import render_batch_jsonl
+    from kanam.plotter import convert_image_mode
+
+    src_dir = tmp_path / "src"
+    cfg = _make_batch_cfg(
+        src_dir,
+        num_cells=3,
+        num_workers=1,
+        bundle=True,
+        formats=["npy", "jsonl"],
+    )
+    generate_batch(cfg, p_bar=False)
+    jsonl_path = src_dir / "batch.jsonl"
+    cells = load_batch_cells(jsonl_path)
+
+    # Re-render 64x64 rgb batch.jsonl -> 128x128 binary batch.npz (parallel + progress)
+    out_npz = tmp_path / "batch_128_bin.npz"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "kanam",
+            "export",
+            str(jsonl_path),
+            "-o",
+            str(out_npz),
+            "-f",
+            "npz",
+            "--size",
+            "128",
+            "128",
+            "--color-mode",
+            "binary",
+            "--workers",
+            "2",
+            "--progress",
+        ],
+    )
+    main()
+
+    captured = capsys.readouterr()
+    assert "Rendering [" in captured.out
+    assert "3/3 (100.0%)" in captured.out
+    assert out_npz.exists()
+    assert not list(tmp_path.glob(".*.tmp.npy"))
+
+    rerendered = load_batch_images(out_npz)
+    assert rerendered.shape == (3, 128, 128, 1)
+    assert rerendered.dtype == np.uint8
+    assert set(np.unique(rerendered)) == {0, 1}
+
+    # Matches direct exact vector re-render of cell 1
+    direct = convert_image_mode(
+        cells[1].plot(
+            f_path=None, size=(128, 128), background=0, foreground=255, dpi=100
+        ),
+        "binary",
+        background=0,
+        foreground=255,
+    )
+    np.testing.assert_array_equal(rerendered[1], direct)
+
+    # Subset re-render -> 32x32 grayscale .npy
+    out_npy_dir = tmp_path / "sub_npy"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "kanam",
+            "export",
+            str(jsonl_path),
+            "-o",
+            str(out_npy_dir),
+            "-f",
+            "npy",
+            "--size",
+            "32",
+            "32",
+            "--color-mode",
+            "grayscale",
+            "--indices",
+            "0,2",
+        ],
+    )
+    main()
+    sub_arr = load_batch_images(out_npy_dir / "batch.npy")
+    assert sub_arr.shape == (2, 32, 32, 1)
+    assert sub_arr.dtype == np.uint8
+
+    # Overwrite guard on array output
+    with pytest.raises(FileExistsError):
+        render_batch_jsonl(jsonl_path, out_npz, fmt="npz", size=(32, 32))
+
+    # Rejects npy/npz output when input is already .npz
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["kanam", "export", str(out_npz), "-f", "npz"],
+    )
+    with pytest.raises(SystemExit):
+        main()
+
+
+def test_export_rerender_jsonl_custom_shapes_parallel(tmp_path):
+    src_dir = tmp_path / "custom_src"
+    cfg = _make_batch_cfg(
+        src_dir,
+        num_cells=2,
+        num_workers=1,
+        bundle=True,
+        formats=["jsonl"],
+        custom_shapes=[str(CUSTOM_SHAPE_FIXTURE)],
+    )
+    generate_batch(cfg, p_bar=False)
+
+    from kanam.batch import render_batch_jsonl
+
+    out_npz = tmp_path / "custom_96.npz"
+    written = render_batch_jsonl(
+        src_dir / "batch.jsonl",
+        out_npz,
+        fmt="npz",
+        size=(96, 96),
+        color_mode="binary",
+        custom_shapes=[str(CUSTOM_SHAPE_FIXTURE)],
+        num_workers=2,
+    )
+    assert written == [out_npz]
+    arr = load_batch_images(out_npz)
+    assert arr.shape == (2, 96, 96, 1)
+    assert set(np.unique(arr)) == {0, 1}

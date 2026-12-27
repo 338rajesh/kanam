@@ -20,20 +20,38 @@ import json
 import os
 import struct
 import zipfile
-from collections.abc import Iterator, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    Future,
+    ProcessPoolExecutor,
+    ThreadPoolExecutor,
+    wait,
+)
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from numpy.lib import format as np_format
+from numpy.lib.format import open_memmap
 
 from .cell import Cell
+from .config import ALLOWABLE_COLOR_MODES
+from .plotter import convert_image_mode, save_rendered_image
 
 ALLOWED_EXPORT_IMAGE_FORMATS: frozenset[str] = frozenset(
     {"png", "jpg", "jpeg", "webp"}
 )
+ALLOWED_RENDER_FORMATS: frozenset[str] = frozenset(
+    {"png", "jpg", "jpeg", "webp", "npy", "npz"}
+)
 _SKIP_CHUNK_BYTES = 1024 * 1024
+_RENDER_THREAD_ENV_VARS = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
 
 
 def iter_batch_jsonl(f_path: str | Path) -> Iterator[dict[str, Any]]:
@@ -474,3 +492,339 @@ def export_batch_images(
 
     written.sort(key=lambda item: item[0])
     return [dest for _, dest in written]
+
+
+def _init_render_worker(custom_shape_paths: tuple[str, ...]) -> None:
+    """Initialize a worker process once for parallel JSONL re-rendering."""
+    for env_key in _RENDER_THREAD_ENV_VARS:
+        os.environ.setdefault(env_key, "1")
+    if custom_shape_paths:
+        from .registry import ShapeRegistry
+
+        for p_str in custom_shape_paths:
+            ShapeRegistry.load_file(p_str)
+
+
+def _render_jsonl_line_task(
+    slot: int,
+    rec_index: int,
+    raw_line: str,
+    *,
+    fmt: str,
+    dest_path: str | None,
+    size: tuple[int, int],
+    color_mode: str,
+    background: int,
+    foreground: int,
+    dpi: int,
+    compress_level: int,
+    quality: int,
+) -> tuple[int, int, np.ndarray | str]:
+    """Top-level picklable worker rendering a single JSONL record."""
+    rec = json.loads(raw_line)
+    cell_dict = rec["cell"] if (isinstance(rec, dict) and "cell" in rec and "domain" not in rec) else rec
+    cell = Cell.from_dict(cell_dict)
+    rendered = cell.plot(
+        f_path=None,
+        size=size,
+        background=background,
+        foreground=foreground,
+        dpi=dpi,
+    )
+    if fmt in ("npy", "npz"):
+        converted = convert_image_mode(
+            rendered,
+            color_mode,
+            background=background,
+            foreground=foreground,
+        )
+        return slot, rec_index, converted
+
+    assert dest_path is not None
+    out_file = Path(dest_path)
+    if fmt in ("png", "jpg", "jpeg", "webp"):
+        converted = convert_image_mode(
+            rendered,
+            color_mode,
+            background=background,
+            foreground=foreground,
+        )
+        _save_single_image(
+            converted,
+            out_file,
+            fmt=fmt,
+            compress_level=compress_level,
+            quality=quality,
+        )
+    else:
+        save_rendered_image(
+            rendered,
+            out_file,
+            dpi=dpi,
+            color_mode=color_mode,
+            background=background,
+            foreground=foreground,
+        )
+    return slot, rec_index, dest_path
+
+
+def count_jsonl_records(f_path: str | Path) -> int:
+    """Count non-empty JSONL records in a streaming pass."""
+    path = Path(f_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"JSONL file not found: {path}")
+    count = 0
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                count += 1
+    return count
+
+
+def render_batch_jsonl(
+    f_path: str | Path,
+    output_path: str | Path,
+    *,
+    fmt: str = "png",
+    prefix: str | None = None,
+    size: tuple[int, int] = (512, 512),
+    color_mode: str = "rgb",
+    background: int = 0,
+    foreground: int = 255,
+    dpi: int = 100,
+    indices: Sequence[int] | None = None,
+    custom_shapes: Sequence[str | Path] | None = None,
+    num_workers: int = 1,
+    overwrite: bool = False,
+    compress_level: int = 3,
+    quality: int = 95,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> list[Path]:
+    """
+    Faithfully re-render cells from a ``batch.jsonl`` file into a new
+    ``.npz`` / ``.npy`` 4D ``uint8`` batch array or individual raster image files
+    (``png``, ``jpg``, ``jpeg``, ``webp``) at any resolution and ``color_mode``.
+
+    Streams records line-by-line with bounded RAM (``open_memmap`` for array
+    outputs and bounded ``ProcessPoolExecutor`` when ``num_workers != 1``).
+    """
+    path = Path(f_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"JSONL file not found: {path}")
+
+    fmt_norm = fmt.strip().lower().lstrip(".")
+    if fmt_norm not in ALLOWED_RENDER_FORMATS:
+        raise ValueError(
+            f"Unsupported render format '{fmt}'. "
+            f"Allowed formats: {sorted(ALLOWED_RENDER_FORMATS)}"
+        )
+    mode_norm = color_mode.strip().lower()
+    if mode_norm not in ALLOWABLE_COLOR_MODES:
+        raise ValueError(
+            f"Invalid color_mode '{color_mode}'. "
+            f"Allowed values: {sorted(ALLOWABLE_COLOR_MODES)}"
+        )
+    width, height = int(size[0]), int(size[1])
+    if width < 1 or height < 1:
+        raise ValueError(f"Image size must be positive integers, got {size}.")
+    if not (0 <= compress_level <= 9):
+        raise ValueError(
+            f"compress_level must be between 0 and 9, got {compress_level}."
+        )
+    if not (1 <= quality <= 100):
+        raise ValueError(f"quality must be between 1 and 100, got {quality}.")
+
+    n_total = count_jsonl_records(path)
+    if n_total == 0:
+        return []
+
+    if indices is not None:
+        selected = sorted(set(int(i) for i in indices))
+        for idx in selected:
+            if idx < 0 or idx >= n_total:
+                raise IndexError(
+                    f"Record index {idx} out of bounds for JSONL of length {n_total}."
+                )
+        if not selected:
+            return []
+        selected_set: set[int] | None = set(selected)
+        n_out = len(selected)
+    else:
+        selected = []
+        selected_set = None
+        n_out = n_total
+
+    is_array_fmt = fmt_norm in ("npy", "npz")
+    eff_prefix = prefix if prefix is not None else ("batch" if is_array_fmt else "cell")
+    out_target = Path(output_path)
+
+    if is_array_fmt:
+        if out_target.suffix.lower() == f".{fmt_norm}":
+            dest_array_path = out_target
+            out_dir = dest_array_path.parent
+        else:
+            out_dir = out_target
+            dest_array_path = out_dir / f"{eff_prefix}.{fmt_norm}"
+        if not overwrite and dest_array_path.exists():
+            raise FileExistsError(
+                f"Output file already exists: {dest_array_path}. "
+                "Pass overwrite=True (or --overwrite) to replace it."
+            )
+        out_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        out_dir = out_target
+        dest_array_path = out_dir  # unused for raster files
+        pad = max(1, len(str(max(n_total - 1, 0))))
+        if not overwrite and out_dir.exists():
+            check_iter = selected if selected_set is not None else range(n_total)
+            for idx in check_iter:
+                candidate = out_dir / f"{eff_prefix}_{idx:0{pad}d}.{fmt_norm}"
+                if candidate.exists():
+                    raise FileExistsError(
+                        f"Output file already exists: {candidate}. "
+                        "Pass overwrite=True (or --overwrite) to replace it."
+                    )
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+    cs_paths = tuple(str(Path(p).resolve()) for p in (custom_shapes or ()))
+    if cs_paths:
+        from .registry import ShapeRegistry
+
+        for p_str in cs_paths:
+            ShapeRegistry.load_file(p_str)
+
+    resolved_workers = (os.cpu_count() or 1) if num_workers <= 0 else num_workers
+    effective_workers = max(1, min(resolved_workers, n_out))
+
+    channels = 3 if mode_norm == "rgb" else 1
+    mmap_arr: np.memmap | None = None
+    temp_npy_path: Path | None = None
+    if is_array_fmt:
+        npy_target = (
+            dest_array_path
+            if fmt_norm == "npy"
+            else dest_array_path.parent / f".{dest_array_path.stem}_render.tmp.npy"
+        )
+        if fmt_norm == "npz":
+            temp_npy_path = npy_target
+        mmap_arr = open_memmap(
+            npy_target,
+            mode="w+",
+            dtype=np.uint8,
+            shape=(n_out, height, width, channels),
+        )
+
+    def _iter_selected_lines() -> Iterator[tuple[int, int, str]]:
+        slot = 0
+        line_pos = 0
+        with open(path, "r", encoding="utf-8") as f:
+            for raw in f:
+                stripped = raw.strip()
+                if not stripped:
+                    continue
+                if selected_set is None or line_pos in selected_set:
+                    yield slot, line_pos, stripped
+                    slot += 1
+                line_pos += 1
+
+    pad = max(1, len(str(max(n_total - 1, 0))))
+    written_files: list[tuple[int, Path]] = []
+    done_count = 0
+
+    try:
+        if effective_workers == 1:
+            for slot, rec_idx, raw_line in _iter_selected_lines():
+                dest_str = (
+                    None
+                    if is_array_fmt
+                    else str(out_dir / f"{eff_prefix}_{rec_idx:0{pad}d}.{fmt_norm}")
+                )
+                _, out_idx, result = _render_jsonl_line_task(
+                    slot,
+                    rec_idx,
+                    raw_line,
+                    fmt=fmt_norm,
+                    dest_path=dest_str,
+                    size=(width, height),
+                    color_mode=mode_norm,
+                    background=background,
+                    foreground=foreground,
+                    dpi=dpi,
+                    compress_level=compress_level,
+                    quality=quality,
+                )
+                if mmap_arr is not None and isinstance(result, np.ndarray):
+                    mmap_arr[slot] = result
+                elif isinstance(result, str):
+                    written_files.append((out_idx, Path(result)))
+                done_count += 1
+                if on_progress is not None:
+                    on_progress(done_count, n_out)
+        else:
+            max_in_flight = effective_workers * 2
+            in_flight: set[Future[tuple[int, int, np.ndarray | str]]] = set()
+
+            def _consume_done(done_futs: set[Future[tuple[int, int, np.ndarray | str]]]) -> None:
+                nonlocal done_count
+                for fut in done_futs:
+                    s_idx, r_idx, result = fut.result()
+                    if mmap_arr is not None and isinstance(result, np.ndarray):
+                        mmap_arr[s_idx] = result
+                    elif isinstance(result, str):
+                        written_files.append((r_idx, Path(result)))
+                    done_count += 1
+                    if on_progress is not None:
+                        on_progress(done_count, n_out)
+
+            with ProcessPoolExecutor(
+                max_workers=effective_workers,
+                initializer=_init_render_worker,
+                initargs=(cs_paths,),
+            ) as executor:
+                for slot, rec_idx, raw_line in _iter_selected_lines():
+                    dest_str = (
+                        None
+                        if is_array_fmt
+                        else str(out_dir / f"{eff_prefix}_{rec_idx:0{pad}d}.{fmt_norm}")
+                    )
+                    fut = executor.submit(
+                        _render_jsonl_line_task,
+                        slot,
+                        rec_idx,
+                        raw_line,
+                        fmt=fmt_norm,
+                        dest_path=dest_str,
+                        size=(width, height),
+                        color_mode=mode_norm,
+                        background=background,
+                        foreground=foreground,
+                        dpi=dpi,
+                        compress_level=compress_level,
+                        quality=quality,
+                    )
+                    in_flight.add(fut)
+                    if len(in_flight) >= max_in_flight:
+                        done_futs, in_flight = wait(
+                            in_flight, return_when=FIRST_COMPLETED
+                        )
+                        _consume_done(done_futs)
+                while in_flight:
+                    done_futs, in_flight = wait(
+                        in_flight, return_when=FIRST_COMPLETED
+                    )
+                    _consume_done(done_futs)
+
+        if mmap_arr is not None:
+            mmap_arr.flush()
+            if fmt_norm == "npz":
+                np.savez_compressed(dest_array_path, images=mmap_arr)
+    finally:
+        if mmap_arr is not None:
+            del mmap_arr
+        if temp_npy_path is not None and temp_npy_path.exists():
+            temp_npy_path.unlink()
+
+    if is_array_fmt:
+        return [dest_array_path]
+    written_files.sort(key=lambda item: item[0])
+    return [dest for _, dest in written_files]

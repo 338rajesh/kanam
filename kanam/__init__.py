@@ -70,12 +70,14 @@ Programmatically generate a periodic unit cell:
 """
 
 from .batch import (
+    count_jsonl_records,
     export_batch_images,
     iter_batch_images,
     iter_batch_jsonl,
     load_batch_cells,
     load_batch_images,
     load_batch_jsonl,
+    render_batch_jsonl,
 )
 from .cell import Cell, CellDomain2D, CellDomain3D
 from .config import KanamConfig
@@ -104,6 +106,7 @@ __all__ = [
     "Shape3D",
     "ShapeRegistry",
     "Sphere",
+    "count_jsonl_records",
     "export_batch_images",
     "generate_batch",
     "generate_cell",
@@ -116,4 +119,5 @@ __all__ = [
     "load_batch_jsonl",
     "profile_function",
     "register_shape",
+    "render_batch_jsonl",
 ]

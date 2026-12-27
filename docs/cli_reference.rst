@@ -19,10 +19,14 @@ Synopsis
                   [--custom-shapes [CUSTOM_SHAPES ...]]
                   config_file
 
-   kanam export [-h] [-o OUTPUT_DIR] [-f {png,jpg,jpeg,webp}]
+   kanam export [-h] [-o OUTPUT_DIR] [-f {png,jpg,jpeg,webp,npy,npz}]
                 [--prefix PREFIX] [--key KEY]
+                [--size WIDTH HEIGHT] [--color-mode {rgb,grayscale,binary}]
+                [--background BACKGROUND] [--facecolor FACECOLOR] [--dpi DPI]
+                [--custom-shapes [CUSTOM_SHAPES ...]]
                 [--range RANGE | --indices INDICES]
-                [--workers WORKERS] [--compress-level COMPRESS_LEVEL]
+                [--workers WORKERS] [--progress]
+                [--compress-level COMPRESS_LEVEL]
                 [--quality QUALITY] [--overwrite]
                 input_file
 
@@ -121,13 +125,17 @@ Options and Flags
 Command: ``export``
 ===================
 
-Streams and exports raster image files (``png``, ``jpg``, ``jpeg``, ``webp``) from a bundled ``.npz`` or ``.npy`` batch image archive in O(1) memory per worker.
+Supports two input modes:
 
-Example:
+* **From ``.npz`` / ``.npy``:** streams and exports raster image files (``png``, ``jpg``, ``jpeg``, ``webp``) in O(1) memory per worker.
+* **From ``.jsonl``:** faithfully re-renders exact vector geometry into a new ``.npz`` / ``.npy`` 4D ``uint8`` batch archive or individual raster image files at any resolution and ``color_mode`` (without re-running the optimizer).
+
+Examples:
 
 .. code-block:: bash
 
    kanam export path/to/batch.npz -o ./imgs --format png --range 0:100 --workers 4
+   kanam export path/to/batch.jsonl -o ./batch_512.npz -f npz --size 512 512 --color-mode binary --workers 4 --progress
 
 Output Directory Structure
 ==========================
