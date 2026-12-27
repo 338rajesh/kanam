@@ -204,7 +204,7 @@ def test_cell_save_and_load(tmp_path):
 
     # NPZ is reserved for image arrays, not structured Cell data
     img_npz = tmp_path / "images.npz"
-    np.savez(img_npz, images=np.zeros((1, 8, 8, 3), dtype=np.uint8))
+    np.savez(img_npz, images=np.zeros((1, 3, 8, 8), dtype=np.uint8))
     with pytest.raises(ValueError):
         Cell.load(img_npz)
 

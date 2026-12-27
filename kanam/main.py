@@ -600,7 +600,7 @@ class _BundleWriter:
                 target_path,
                 mode="w+",
                 dtype=np.uint8,
-                shape=(num_cells, height, width, channels),
+                shape=(num_cells, channels, height, width),
             )
 
         self._jsonl_file = None

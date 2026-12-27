@@ -98,12 +98,12 @@ def test_bundle_outputs_minimal_and_no_initial_by_default(tmp_path):
     assert not list(out_dir.glob("fg_variation_*"))
     assert not list(out_dir.glob("final_*"))
 
-    # Bundled images always (N, H, W, 3) uint8
+    # Bundled images always (N, C, H, W) uint8
     imgs_npy = load_batch_images(out_dir / "batch.npy")
     imgs_npz = load_batch_images(out_dir / "batch.npz")
-    assert imgs_npy.shape == (3, 64, 64, 3)
+    assert imgs_npy.shape == (3, 3, 64, 64)
     assert imgs_npy.dtype == np.uint8
-    assert imgs_npz.shape == (3, 64, 64, 3)
+    assert imgs_npz.shape == (3, 3, 64, 64)
     assert imgs_npz.dtype == np.uint8
     np.testing.assert_array_equal(imgs_npy, imgs_npz)
 
@@ -152,7 +152,7 @@ def test_bundle_npz_only_cleans_temp_file(tmp_path):
     assert not (out_dir / "batch.npy").exists()
     assert not (out_dir / ".batch_images.tmp.npy").exists()
     imgs = load_batch_images(out_dir / "batch.npz")
-    assert imgs.shape == (2, 64, 64, 3)
+    assert imgs.shape == (2, 3, 64, 64)
 
 
 def test_empty_formats_skips_output_dir(tmp_path):
@@ -259,7 +259,7 @@ def test_iter_and_export_batch_images_npz_and_npy(tmp_path):
     from PIL import Image
 
     rng = np.random.default_rng(0)
-    arr = rng.integers(0, 256, size=(12, 24, 32, 3), dtype=np.uint8)
+    arr = rng.integers(0, 256, size=(12, 3, 24, 32), dtype=np.uint8)
     npz_path = tmp_path / "batch.npz"
     npy_path = tmp_path / "batch.npy"
     np.savez_compressed(npz_path, images=arr)
@@ -291,7 +291,9 @@ def test_iter_and_export_batch_images_npz_and_npy(tmp_path):
     )
     assert [p.name for p in written] == ["rve_00.png", "rve_05.png", "rve_11.png"]
     with Image.open(written[1]) as img:
-        np.testing.assert_array_equal(np.asarray(img), arr[5])
+        np.testing.assert_array_equal(
+            np.asarray(img), np.transpose(arr[5], (1, 2, 0))
+        )
 
     # Refuses silent overwrite by default, succeeds with overwrite=True
     with pytest.raises(FileExistsError):
@@ -321,7 +323,7 @@ def test_iter_and_export_batch_images_npz_and_npy(tmp_path):
 
 def test_cli_export_subcommand(tmp_path, monkeypatch):
     rng = np.random.default_rng(7)
-    arr = rng.integers(0, 256, size=(6, 16, 16, 3), dtype=np.uint8)
+    arr = rng.integers(0, 256, size=(6, 3, 16, 16), dtype=np.uint8)
     npz_path = tmp_path / "batch.npz"
     np.savez_compressed(npz_path, images=arr)
     out_dir = tmp_path / "exported_imgs"
@@ -439,7 +441,7 @@ def test_cli_generate_output_dir_override_and_saved_config_reproducibility(
 def test_color_mode_grayscale_and_binary(tmp_path):
     from PIL import Image
 
-    # Grayscale mode -> (N, H, W, 1) uint8, 0..255
+    # Grayscale mode -> (N, 1, H, W) uint8, 0..255
     gray_dir = tmp_path / "gray"
     gray_cfg = _make_batch_cfg(
         gray_dir,
@@ -452,12 +454,12 @@ def test_color_mode_grayscale_and_binary(tmp_path):
     generate_batch(gray_cfg, p_bar=False)
 
     gray_arr = load_batch_images(gray_dir / "batch.npy")
-    assert gray_arr.shape == (2, 64, 64, 1)
+    assert gray_arr.shape == (2, 1, 64, 64)
     assert gray_arr.dtype == np.uint8
     assert gray_arr.max() == 255
     np.testing.assert_array_equal(gray_arr, load_batch_images(gray_dir / "batch.npz"))
 
-    # Binary mode -> (N, H, W, 1) uint8, strictly {0, 1}
+    # Binary mode -> (N, 1, H, W) uint8, strictly {0, 1}
     bin_dir = tmp_path / "binary"
     bin_cfg = _make_batch_cfg(
         bin_dir,
@@ -470,7 +472,7 @@ def test_color_mode_grayscale_and_binary(tmp_path):
     generate_batch(bin_cfg, p_bar=False)
 
     bin_arr = load_batch_images(bin_dir / "batch.npy")
-    assert bin_arr.shape == (2, 64, 64, 1)
+    assert bin_arr.shape == (2, 1, 64, 64)
     assert bin_arr.dtype == np.uint8
     assert set(np.unique(bin_arr)).issubset({0, 1})
     assert set(np.unique(bin_arr)) == {0, 1}
@@ -483,7 +485,7 @@ def test_color_mode_grayscale_and_binary(tmp_path):
         assert img.mode == "L"
         img_arr = np.asarray(img)
         assert set(np.unique(img_arr)) == {0, 255}
-        np.testing.assert_array_equal(img_arr, bin_arr[0, :, :, 0] * 255)
+        np.testing.assert_array_equal(img_arr, bin_arr[0, 0] * 255)
 
     # Dark-on-light (background=255, facecolor=0): foreground must still be 1
     inv_dir = tmp_path / "binary_inv"
@@ -500,7 +502,7 @@ def test_color_mode_grayscale_and_binary(tmp_path):
     generate_batch(inv_cfg, p_bar=False)
 
     inv_arr = load_batch_images(inv_dir / "batch.npy")
-    assert inv_arr.shape == (1, 64, 64, 1)
+    assert inv_arr.shape == (1, 1, 64, 64)
     assert set(np.unique(inv_arr)) == {0, 1}
     # Majority of domain is background (0), matching low VF (0.12)
     assert 0.05 < float(inv_arr.mean()) < 0.30
@@ -605,7 +607,7 @@ def test_cli_export_rerender_from_jsonl(tmp_path, monkeypatch, capsys):
     assert not list(tmp_path.glob(".*.tmp.npy"))
 
     rerendered = load_batch_images(out_npz)
-    assert rerendered.shape == (3, 128, 128, 1)
+    assert rerendered.shape == (3, 1, 128, 128)
     assert rerendered.dtype == np.uint8
     assert set(np.unique(rerendered)) == {0, 1}
 
@@ -644,7 +646,7 @@ def test_cli_export_rerender_from_jsonl(tmp_path, monkeypatch, capsys):
     )
     main()
     sub_arr = load_batch_images(out_npy_dir / "batch.npy")
-    assert sub_arr.shape == (2, 32, 32, 1)
+    assert sub_arr.shape == (2, 1, 32, 32)
     assert sub_arr.dtype == np.uint8
 
     # Overwrite guard on array output
@@ -687,5 +689,5 @@ def test_export_rerender_jsonl_custom_shapes_parallel(tmp_path):
     )
     assert written == [out_npz]
     arr = load_batch_images(out_npz)
-    assert arr.shape == (2, 96, 96, 1)
+    assert arr.shape == (2, 1, 96, 96)
     assert set(np.unique(arr)) == {0, 1}

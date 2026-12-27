@@ -497,7 +497,7 @@ class ExportConfig:
         (default: ``False``).
     color_mode : {'rgb', 'grayscale', 'binary'}, optional
         Output image mode for saved images and ``.npy``/``.npz`` arrays
-        (default: ``'rgb'``). All array exports are 4D ``(N, H, W, C)`` ``uint8``
+        (default: ``'rgb'``). All array exports are 4D ``(N, C, H, W)`` ``uint8``
         (``C=3`` for ``'rgb'``, ``C=1`` for ``'grayscale'`` and ``'binary'``
         with values in ``{0, 1}``).
     """

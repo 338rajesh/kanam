@@ -14,7 +14,7 @@ import base64
 import io
 import tempfile
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -885,7 +885,7 @@ def export_batch_zip_bytes(
     Package generated cells, optional initial states, optional convergence plots,
     and YAML config into a ZIP archive.
 
-    When ``bundle=True``, writes ``batch.npy`` (``(N, H, W, C)`` ``uint8``),
+    When ``bundle=True``, writes ``batch.npy`` (``(N, C, H, W)`` ``uint8``),
     ``batch.npz`` (compressed ``images`` archive), ``batch.jsonl`` (minimal
     line-delimited records), ``batch.json``, ``batch.yaml``, or ``batch.pkl``
     matching the CLI batch output schema.
@@ -1108,3 +1108,186 @@ def load_cell_from_bytes(
         custom_shape_filename=custom_shape_filename,
         custom_shape_code=custom_shape_code,
     )[0]["cell"]
+
+
+def inspect_export_source(
+    input_path: str | Path, *, key: str = "images"
+) -> dict[str, Any]:
+    """
+    Inspect a local ``.npz``, ``.npy``, or ``.jsonl`` file without loading image data.
+    """
+    from ..batch import _inspect_batch_image_header, count_jsonl_records
+
+    path = Path(str(input_path).strip()).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"File not found: {path}")
+    ext = path.suffix.lower()
+    if ext == ".jsonl":
+        count = count_jsonl_records(path)
+        return {
+            "kind": "jsonl",
+            "count": count,
+            "shape": None,
+            "message": f"JSONL batch: {count} cell record(s) (vector geometry — can re-render to any size/mode).",
+        }
+    if ext in (".npz", ".npy"):
+        n, c, h, w = _inspect_batch_image_header(path, key=key)
+        mode_hint = "rgb" if c == 3 else "grayscale/binary"
+        return {
+            "kind": ext.lstrip("."),
+            "count": n,
+            "shape": (n, c, h, w),
+            "message": f"{ext.upper().lstrip('.')} image archive: shape=({n}, {c}, {h}, {w}), uint8 ({mode_hint}).",
+        }
+    raise ValueError(
+        f"Unsupported input format '{ext}'. Expected '.npz', '.npy', or '.jsonl'."
+    )
+
+
+def build_export_cli_command(
+    *,
+    input_path: str,
+    output_path: str = "",
+    fmt: str = "png",
+    prefix: str = "",
+    key: str = "images",
+    selection_mode: str = "all",
+    selection_value: str = "",
+    size_w: int = 512,
+    size_h: int = 512,
+    color_mode: str = "rgb",
+    background: int = 0,
+    facecolor: int = 255,
+    dpi: int = 100,
+    custom_shapes_path: str = "",
+    workers: int = 1,
+    compress_level: int = 3,
+    quality: int = 95,
+    overwrite: bool = False,
+    progress: bool = True,
+) -> str:
+    """Build the shell-quoted ``kanam export ...`` command matching the UI options."""
+    import shlex
+
+    in_str = input_path.strip() or "path/to/batch.npz"
+    is_jsonl = Path(in_str).suffix.lower() == ".jsonl"
+    parts = ["kanam", "export", shlex.quote(in_str)]
+
+    if output_path.strip():
+        parts.extend(["-o", shlex.quote(output_path.strip())])
+    parts.extend(["-f", fmt])
+
+    if prefix.strip():
+        parts.extend(["--prefix", shlex.quote(prefix.strip())])
+    if not is_jsonl and Path(in_str).suffix.lower() == ".npz" and key.strip() and key.strip() != "images":
+        parts.extend(["--key", shlex.quote(key.strip())])
+
+    if is_jsonl:
+        parts.extend(["--size", str(int(size_w)), str(int(size_h))])
+        if color_mode != "rgb":
+            parts.extend(["--color-mode", color_mode])
+        if int(background) != 0:
+            parts.extend(["--background", str(int(background))])
+        if int(facecolor) != 255:
+            parts.extend(["--facecolor", str(int(facecolor))])
+        if int(dpi) != 100:
+            parts.extend(["--dpi", str(int(dpi))])
+        if custom_shapes_path.strip():
+            parts.extend(["--custom-shapes", shlex.quote(custom_shapes_path.strip())])
+
+    if selection_mode == "range" and selection_value.strip():
+        parts.extend(["--range", shlex.quote(selection_value.strip())])
+    elif selection_mode == "indices" and selection_value.strip():
+        parts.extend(["--indices", shlex.quote(selection_value.strip())])
+
+    if int(workers) != 1:
+        parts.extend(["--workers", str(int(workers))])
+    if is_jsonl and progress:
+        parts.append("--progress")
+    if fmt == "png" and int(compress_level) != 3:
+        parts.extend(["--compress-level", str(int(compress_level))])
+    if fmt in ("jpg", "jpeg", "webp") and int(quality) != 95:
+        parts.extend(["--quality", str(int(quality))])
+    if overwrite:
+        parts.append("--overwrite")
+
+    return " ".join(parts)
+
+
+def _format_file_size(num_bytes: int) -> str:
+    """Format a byte count into a short human-readable string."""
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024.0 or unit == "TB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{size:.1f} TB"
+
+
+def list_dir_entries(
+    directory: str | Path | None = None,
+    *,
+    extensions: Sequence[str] | None = None,
+    dirs_only: bool = False,
+) -> dict[str, Any]:
+    """
+    List subdirectories and optionally extension-filtered files for the in-app
+    file browser dialog (works everywhere without tkinter/zenity).
+    """
+    target = (
+        Path(str(directory)).expanduser()
+        if directory and str(directory).strip()
+        else Path.cwd()
+    )
+    if target.is_file():
+        target = target.parent
+    resolved = target.resolve()
+    if not resolved.is_dir():
+        raise NotADirectoryError(f"Directory not found: {resolved}")
+
+    ext_set = (
+        {e.lower() if e.startswith(".") else f".{e.lower()}" for e in extensions}
+        if extensions
+        else None
+    )
+    dirs: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+    for entry in resolved.iterdir():
+        try:
+            is_dir = entry.is_dir()
+        except OSError:
+            continue
+        if is_dir:
+            dirs.append(
+                {
+                    "name": entry.name,
+                    "path": str(entry),
+                    "is_dir": True,
+                    "size_str": "",
+                }
+            )
+        elif not dirs_only:
+            if ext_set is not None and entry.suffix.lower() not in ext_set:
+                continue
+            try:
+                size_str = _format_file_size(entry.stat().st_size)
+            except OSError:
+                size_str = ""
+            files.append(
+                {
+                    "name": entry.name,
+                    "path": str(entry),
+                    "is_dir": False,
+                    "size_str": size_str,
+                }
+            )
+
+    dirs.sort(key=lambda d: d["name"].lower())
+    files.sort(key=lambda f: f["name"].lower())
+    parent_dir = str(resolved.parent) if resolved.parent != resolved else None
+    return {
+        "current_dir": str(resolved),
+        "parent_dir": parent_dir,
+        "entries": dirs + files,
+    }
+

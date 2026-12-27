@@ -375,7 +375,7 @@ def test_end_to_end_periodic_generation(tmp_path):
 
     # Load exported numpy array
     img = np.load(tmp_path / "final_0.npy")
-    assert img.shape == (1, 128, 128, 3)
+    assert img.shape == (1, 3, 128, 128)
     assert img.dtype == np.uint8
 
     # Verify periodicity: periodic copies should exist

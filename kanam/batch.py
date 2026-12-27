@@ -8,9 +8,9 @@ utilities for Kanam batch outputs:
 - ``batch.jsonl``: line-delimited compact JSON records containing minimal
   per-cell info (``index``, ``seed``, ``status``, ``cell``) suitable for
   reconstructing :class:`~kanam.cell.Cell` instances via ``Cell.from_dict()``.
-- ``batch.npy``: rasterized ``uint8`` image tensor of shape ``(N, H, W, 3)``.
+- ``batch.npy``: rasterized ``uint8`` image tensor of shape ``(N, C, H, W)``.
 - ``batch.npz``: compressed NumPy archive storing ``images`` of shape
-  ``(N, H, W, 3)`` ``uint8`` (for ML datasets).
+  ``(N, C, H, W)`` ``uint8`` (for ML datasets).
 """
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ def load_batch_cells(f_path: str | Path) -> list[Cell]:
 
 def load_batch_images(f_path: str | Path, *, key: str = "images") -> np.ndarray:
     """
-    Load bundled ``(N, H, W, 3)`` ``uint8`` images from a ``.npy`` or ``.npz`` file.
+    Load bundled ``(N, C, H, W)`` ``uint8`` images from a ``.npy`` or ``.npz`` file.
     """
     path = Path(f_path)
     ext = path.suffix.lower()
@@ -143,7 +143,7 @@ def _validate_image_array_spec(
     fortran_order: bool,
     source: Path,
 ) -> tuple[int, int, int, int]:
-    """Validate that an array header matches C-ordered ``(N, H, W, 1|3)`` ``uint8``."""
+    """Validate that an array header matches C-ordered ``(N, 1|3, H, W)`` ``uint8``."""
     if dtype.hasobject:
         raise ValueError(
             f"Refusing to load object-dtype array from {source} (allow_pickle=False)."
@@ -152,9 +152,9 @@ def _validate_image_array_spec(
         raise ValueError(
             f"Fortran-ordered arrays are not supported for streaming export: {source}."
         )
-    if len(shape) != 4 or shape[3] not in (1, 3):
+    if len(shape) != 4 or shape[1] not in (1, 3):
         raise ValueError(
-            f"Expected image array shape (N, H, W, 1) or (N, H, W, 3) in {source}, got {shape}."
+            f"Expected image array shape (N, 1, H, W) or (N, 3, H, W) in {source}, got {shape}."
         )
     if dtype != np.uint8:
         raise ValueError(
@@ -185,7 +185,7 @@ def _read_npy_header(stream: Any) -> tuple[tuple[int, ...], bool, np.dtype[Any]]
 def _inspect_batch_image_header(
     f_path: str | Path, *, key: str = "images"
 ) -> tuple[int, int, int, int]:
-    """Read ``(N, H, W, 3)`` shape metadata without loading image data."""
+    """Read ``(N, C, H, W)`` shape metadata without loading image data."""
     path = Path(f_path)
     if not path.is_file():
         raise FileNotFoundError(f"Batch image file not found: {path}")
@@ -311,19 +311,19 @@ def iter_batch_images(
                 )
             with zf.open(entry_name, "r") as stream:
                 shape, fortran_order, dt = _read_npy_header(stream)
-                n_total, height, width, channels = _validate_image_array_spec(
+                n_total, channels, height, width = _validate_image_array_spec(
                     shape,
                     dt,
                     fortran_order=fortran_order,
                     source=path,
                 )
-                frame_nbytes = height * width * channels * dt.itemsize
+                frame_nbytes = channels * height * width * dt.itemsize
 
                 if indices is None:
                     for idx in range(n_total):
                         raw = _read_exact(stream, frame_nbytes)
                         frame = np.frombuffer(raw, dtype=dt).reshape(
-                            (height, width, channels)
+                            (channels, height, width)
                         )
                         yield idx, frame
                     return
@@ -341,7 +341,7 @@ def iter_batch_images(
                         _skip_bytes(stream, (target_idx - cursor) * frame_nbytes)
                     raw = _read_exact(stream, frame_nbytes)
                     frame = np.frombuffer(raw, dtype=dt).reshape(
-                        (height, width, channels)
+                        (channels, height, width)
                     )
                     yield target_idx, frame
                     cursor = target_idx + 1
@@ -360,14 +360,16 @@ def _save_single_image(
     compress_level: int,
     quality: int,
 ) -> Path:
-    """Encode and write one ``(H, W, 1|3)`` ``uint8`` frame using Pillow."""
+    """Encode and write one ``(1|3, H, W)`` ``uint8`` frame using Pillow."""
     from PIL import Image
 
-    if frame.ndim == 3 and frame.shape[2] == 1:
-        frame_2d = frame[..., 0]
+    if frame.ndim == 3 and frame.shape[0] == 1:
+        frame_2d = frame[0]
         if frame_2d.size > 0 and int(frame_2d.max()) == 1:
             frame_2d = (frame_2d * 255).astype(np.uint8)
         img = Image.fromarray(frame_2d)
+    elif frame.ndim == 3 and frame.shape[0] == 3:
+        img = Image.fromarray(np.transpose(frame, (1, 2, 0)))
     else:
         img = Image.fromarray(frame)
     if fmt == "png":
@@ -711,7 +713,7 @@ def render_batch_jsonl(
             npy_target,
             mode="w+",
             dtype=np.uint8,
-            shape=(n_out, height, width, channels),
+            shape=(n_out, channels, height, width),
         )
 
     def _iter_selected_lines() -> Iterator[tuple[int, int, str]]:

@@ -103,12 +103,12 @@ def test_npy_and_npz_image_export_respected(base_config_dict, tmp_path):
     assert final_npz.exists()
 
     arr = np.load(final_npy)
-    assert arr.shape == (1, 128, 128, 3)
+    assert arr.shape == (1, 3, 128, 128)
     assert arr.dtype == np.uint8
 
     with np.load(final_npz, allow_pickle=False) as archive:
         assert "images" in archive
-        assert archive["images"].shape == (1, 128, 128, 3)
+        assert archive["images"].shape == (1, 3, 128, 128)
         assert archive["images"].dtype == np.uint8
         np.testing.assert_array_equal(archive["images"], arr)
 

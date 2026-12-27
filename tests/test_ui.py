@@ -170,11 +170,11 @@ def test_ui_backend_render_metrics_and_exports():
 
     npy_bytes, _ = export_cell_bytes(rec0.final_cell, "npy", plot_kwargs={"size": (64, 64), "background": 0, "foreground": 255, "dpi": 72})
     arr = np.load(io.BytesIO(npy_bytes))
-    assert arr.shape == (1, 64, 64, 3)
+    assert arr.shape == (1, 3, 64, 64)
 
     npz_bytes, _ = export_cell_bytes(rec0.final_cell, "npz", plot_kwargs={"size": (64, 64), "background": 0, "foreground": 255, "dpi": 72})
     with np.load(io.BytesIO(npz_bytes), allow_pickle=False) as archive:
-        assert archive["images"].shape == (1, 64, 64, 3)
+        assert archive["images"].shape == (1, 3, 64, 64)
 
     zip_bytes = export_batch_zip_bytes(
         records, preset.yaml_text, formats=["json"], plot_kwargs={"size": (64, 64), "background": 0, "foreground": 255, "dpi": 72}
@@ -605,7 +605,7 @@ def test_ui_batch_parallel_bundle_zip_and_jsonl_inspector():
         assert "fg_variation_0.png" not in names
 
         arr = np.load(io.BytesIO(zf.read("batch.npy")))
-        assert arr.shape == (2, 64, 64, 3)
+        assert arr.shape == (2, 3, 64, 64)
         assert arr.dtype == np.uint8
 
         jsonl_bytes = zf.read("batch.jsonl")
@@ -632,6 +632,144 @@ def test_ui_batch_parallel_bundle_zip_and_jsonl_inspector():
     app._on_inspector_cell_selected(1)
     assert app.state.inspector_metrics["seed"] == 6
     assert "Select Cell in Batch" in app.ui.html
+
+
+def test_ui_batch_export_tab_inspect_preview_and_run(tmp_path):
+    from kanam.batch import load_batch_images
+    from kanam.main import generate_batch
+    from kanam.ui.backend import build_export_cli_command, inspect_export_source
+
+    # Generate a tiny bundled batch with both npz and jsonl
+    src_dir = tmp_path / "src"
+    cfg = {
+        "num_cells": 2,
+        "num_workers": 1,
+        "metadata": {"title": "ui-exp", "rng_seed": 3, "log_level": "warning"},
+        "domain": {
+            "shape": "rectangle",
+            "bounds": {"x_min": 0.0, "y_min": 0.0, "x_max": 16.0, "y_max": 16.0},
+        },
+        "shapes": [
+            {"name": "Circle", "volume_fraction": 0.12, "params": {"radius": 1.0}}
+        ],
+        "packing": {
+            "periodicity": False,
+            "min_gap_ratio": 0.05,
+            "proj_buffer_ratio": 1.0,
+            "adjust_bounds_to_exact_vf": False,
+        },
+        "solver": {
+            "init_method": "sobol",
+            "optimiser": {"name": "nmspg", "max_iter": 20},
+        },
+        "export": {
+            "output_dir": str(src_dir),
+            "bundle": True,
+            "color_mode": "rgb",
+            "formats": ["npz", "jsonl"],
+            "background": 0,
+            "facecolor": 255,
+            "image_dimensions": [32, 32],
+            "dpi": 72,
+        },
+    }
+    generate_batch(cfg, p_bar=False)
+    npz_path = src_dir / "batch.npz"
+    jsonl_path = src_dir / "batch.jsonl"
+
+    # Backend helpers
+    info_npz = inspect_export_source(npz_path)
+    assert info_npz["kind"] == "npz"
+    assert info_npz["shape"] == (2, 3, 32, 32)
+    info_jsonl = inspect_export_source(jsonl_path)
+    assert info_jsonl["kind"] == "jsonl"
+    assert info_jsonl["count"] == 2
+
+    cmd = build_export_cli_command(
+        input_path=str(jsonl_path),
+        output_path=str(tmp_path / "out.npz"),
+        fmt="npz",
+        size_w=64,
+        size_h=64,
+        color_mode="binary",
+        workers=2,
+        overwrite=True,
+    )
+    assert "kanam export" in cmd
+    assert "-f npz" in cmd
+    assert "--size 64 64" in cmd
+    assert "--color-mode binary" in cmd
+    assert "--workers 2" in cmd
+    assert "--overwrite" in cmd
+
+    # Trame UI tab rendering & end-to-end async execution
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from kanam.ui.app import create_app
+
+    server = get_server(name="test_ui_export_tab", client_type="vue3")
+    app = create_app(server=server)
+    assert "Batch Export" in app.ui.html
+    assert "Equivalent CLI Command" in app.ui.html
+
+    # 1) Unpack .npz -> PNGs
+    png_dir = tmp_path / "png_out"
+    app.state.export_input_path = str(npz_path)
+    app.state.export_output_path = str(png_dir)
+    app.state.export_format = "png"
+    app.inspect_export_file()
+    assert "shape=(2, 3, 32, 32)" in app.state.export_info_msg
+    asyncio.run(app.run_batch_export())
+    assert app.state.export_error == ""
+    assert sorted(p.name for p in png_dir.iterdir()) == ["cell_0.png", "cell_1.png"]
+
+    # 2) Re-render .jsonl -> 64x64 binary .npz
+    bin_npz = tmp_path / "bin_64.npz"
+    app.state.export_input_path = str(jsonl_path)
+    app._refresh_export_cli_preview()
+    assert "npz" in app.state.export_format_items
+    app.state.export_output_path = str(bin_npz)
+    app.state.export_format = "npz"
+    app.state.export_size_w = 64
+    app.state.export_size_h = 64
+    app.state.export_color_mode = "binary"
+    app._refresh_export_cli_preview()
+    assert "--color-mode binary" in app.state.export_cli_preview
+    asyncio.run(app.run_batch_export())
+    assert app.state.export_error == ""
+    assert bin_npz.exists()
+    arr = load_batch_images(bin_npz)
+    assert arr.shape == (2, 1, 64, 64)
+    assert set(np.unique(arr)) == {0, 1}
+
+    # 3) In-app server file browser dialog (works without tkinter/zenity)
+    from kanam.ui.backend import list_dir_entries
+
+    listing = list_dir_entries(src_dir, extensions=[".npz", ".npy", ".jsonl"])
+    names = [e["name"] for e in listing["entries"]]
+    assert "batch.npz" in names and "batch.jsonl" in names
+
+    app.open_file_browser("input")
+    assert app.state.fb_open is True
+    assert app.state.fb_dirs_only is False
+    app.state.fb_current_dir = str(src_dir)
+    app.fb_navigate_to_current()
+    assert any(e["name"] == "batch.npz" for e in app.state.fb_entries)
+    app.fb_select_entry(str(npz_path), False)
+    assert app.state.fb_open is False
+    assert app.state.export_input_path == str(npz_path)
+    assert "shape=(2, 3, 32, 32)" in app.state.export_info_msg
+
+    app.open_file_browser("output")
+    assert app.state.fb_open is True
+    assert app.state.fb_dirs_only is True
+    app.state.fb_current_dir = str(png_dir)
+    app.fb_select_current_dir()
+    assert app.state.fb_open is False
+    assert app.state.export_output_path == str(png_dir)
+
 
 
 

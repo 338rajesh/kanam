@@ -351,11 +351,11 @@ Controls export file formats, output directory, and image rendering properties.
    * - ``color_mode``
      - ``string``
      - ``rgb``
-     - Output mode for images and ``.npy``/``.npz`` arrays: ``rgb`` (``(N, H, W, 3)`` ``uint8``), ``grayscale`` (``(N, H, W, 1)`` ``uint8``), or ``binary`` (``(N, H, W, 1)`` ``uint8`` with values in ``{0, 1}``).
+     - Output mode for images and ``.npy``/``.npz`` arrays: ``rgb`` (``(N, 3, H, W)`` ``uint8``), ``grayscale`` (``(N, 1, H, W)`` ``uint8``), or ``binary`` (``(N, 1, H, W)`` ``uint8`` with values in ``{0, 1}``).
    * - ``formats``
      - ``list[string]``
      - Required
-     - List of file formats to save. Image formats: ``png``, ``jpg``, ``jpeg``, ``pdf``, ``npy`` (always 4D ``(N, H, W, C)`` ``uint8``), ``npz`` (compressed archive with ``images`` of shape ``(N, H, W, C)`` ``uint8``). Structured/mesh formats: ``json``, ``jsonl``, ``yaml``, ``yml``, ``pkl``, ``pickle``, and (for 3D cells) ``vtk``, ``vtu``, ``stl``.
+     - List of file formats to save. Image formats: ``png``, ``jpg``, ``jpeg``, ``pdf``, ``npy`` (always 4D ``(N, C, H, W)`` ``uint8``), ``npz`` (compressed archive with ``images`` of shape ``(N, C, H, W)`` ``uint8``). Structured/mesh formats: ``json``, ``jsonl``, ``yaml``, ``yml``, ``pkl``, ``pickle``, and (for 3D cells) ``vtk``, ``vtu``, ``stl``.
    * - ``background``
      - ``integer``
      - Required

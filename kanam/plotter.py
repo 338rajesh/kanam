@@ -230,16 +230,17 @@ def convert_image_mode(
     foreground: int = 255,
 ) -> np.ndarray:
     """
-    Convert a rendered image into a contiguous 3D ``(H, W, C)`` ``uint8`` array.
+    Convert a rendered image into a contiguous 3D ``(C, H, W)`` ``uint8`` array.
 
-    - ``'rgb'``: shape ``(H, W, 3)``, values ``0..255``.
-    - ``'grayscale'``: shape ``(H, W, 1)``, values ``0..255``.
-    - ``'binary'``: shape ``(H, W, 1)``, values ``{0, 1}`` (thresholded at the
+    - ``'rgb'``: shape ``(3, H, W)``, values ``0..255``.
+    - ``'grayscale'``: shape ``(1, H, W)``, values ``0..255``.
+    - ``'binary'``: shape ``(1, H, W)``, values ``{0, 1}`` (thresholded at the
       midpoint between ``background`` and ``foreground``, with foreground = 1).
     """
     mode = color_mode.strip().lower()
     if mode == "rgb":
-        return normalize_rgb_image(image)
+        rgb_hwc = normalize_rgb_image(image)
+        return np.ascontiguousarray(np.transpose(rgb_hwc, (2, 0, 1)))
 
     arr = np.asarray(image)
     if arr.dtype != np.uint8:
@@ -259,14 +260,14 @@ def convert_image_mode(
         )
 
     if mode == "grayscale":
-        return np.ascontiguousarray(gray[..., np.newaxis])
+        return np.ascontiguousarray(gray[np.newaxis, ...])
     if mode == "binary":
         threshold = (float(background) + float(foreground)) * 0.5
         if foreground >= background:
             mask = (gray >= threshold).astype(np.uint8)
         else:
             mask = (gray <= threshold).astype(np.uint8)
-        return np.ascontiguousarray(mask[..., np.newaxis])
+        return np.ascontiguousarray(mask[np.newaxis, ...])
     raise ValueError(
         f"Unsupported color_mode '{color_mode}'. Expected 'rgb', 'grayscale', or 'binary'."
     )
@@ -285,7 +286,7 @@ def save_rendered_image(
     Save an already-rendered image array to ``png``, ``jpg``, ``jpeg``, ``pdf``,
     ``webp``, ``npy``, or ``npz`` without re-rendering the scene.
 
-    For ``.npy`` and ``.npz``, images are saved as 4D ``(1, H, W, C)`` ``uint8``
+    For ``.npy`` and ``.npz``, images are saved as 4D ``(1, C, H, W)`` ``uint8``
     (``C=3`` for ``'rgb'``, ``C=1`` for ``'grayscale'`` and ``'binary'`` with
     values in ``{0, 1}``). For raster image files, ``'binary'`` masks are scaled
     to ``{0, 255}`` so saved images remain viewable.
@@ -307,13 +308,13 @@ def save_rendered_image(
 
     from PIL import Image
 
-    if converted.shape[2] == 1:
-        frame = converted[..., 0]
+    if converted.shape[0] == 1:
+        frame = converted[0]
         if mode == "binary":
             frame = (frame * 255).astype(np.uint8)
         img = Image.fromarray(frame)
     else:
-        img = Image.fromarray(converted)
+        img = Image.fromarray(np.transpose(converted, (1, 2, 0)))
     if ext == ".pdf":
         img.save(out_path, resolution=float(dpi))
     else:
