@@ -19,7 +19,9 @@ Provides the interactive browser-based UI with three coordinated views:
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
+import math
 import os
 import socket
 import threading
@@ -61,6 +63,21 @@ from .backend import (
     run_generation_in_memory,
     validate_yaml_text,
 )
+from .config_form import (
+    COLOR_MODE_OPTIONS,
+    DISTRIBUTION_OPTIONS,
+    DOF_MODE_OPTIONS,
+    EXPORT_FORMAT_OPTIONS,
+    INIT_METHOD_OPTIONS,
+    LOG_LEVEL_OPTIONS,
+    build_shape_select_options,
+    discover_shape_param_specs,
+    form_to_yaml_text,
+    is_3d_domain_shape,
+    make_param_entry,
+    yaml_text_to_form,
+)
+from .config_panel import build_studio_config_panel
 from .presets import DOCS_URL, PRESETS, REPO_URL
 from .viewport import (
     build_2d_viewport,
@@ -137,6 +154,7 @@ class KanamApp(TrameApp):
         self._batch_stats_cell: Cell | None = None
         self._cancel_event = threading.Event()
         self._last_ui_refresh = 0.0
+        self._last_serialized_yaml: str | None = None
         self._studio_plotter = _create_pyvista_plotter()
         self._inspector_plotter = _create_pyvista_plotter()
         self._studio_3d_view: dict[str, Any] | None = None
@@ -153,6 +171,8 @@ class KanamApp(TrameApp):
 
     def _init_state(self) -> None:
         default_preset = PRESETS["polydisperse_circles"]
+        default_form = yaml_text_to_form(default_preset.yaml_text)
+        default_is_3d = is_3d_domain_shape(default_form["domain"]["shape"])
         self.state.update(
             {
                 # Navigation & global
@@ -167,6 +187,27 @@ class KanamApp(TrameApp):
                 "preset_options": [
                     {"title": p.title, "value": p.id} for p in PRESETS.values()
                 ],
+                "studio_config_mode": "form",
+                "studio_config_panels": [1, 2],
+                "cfg_form": default_form,
+                "cfg_total_vf": round(
+                    sum(
+                        float(s.get("volume_fraction", 0.0))
+                        for s in default_form.get("shapes", [])
+                    ),
+                    4,
+                ),
+                "cfg_is_3d": default_is_3d,
+                "cfg_shape_options": build_shape_select_options(
+                    3 if default_is_3d else 2
+                ),
+                "cfg_dist_options": list(DISTRIBUTION_OPTIONS),
+                "cfg_log_levels": list(LOG_LEVEL_OPTIONS),
+                "cfg_init_methods": list(INIT_METHOD_OPTIONS),
+                "cfg_color_modes": list(COLOR_MODE_OPTIONS),
+                "cfg_export_formats": list(EXPORT_FORMAT_OPTIONS),
+                "cfg_dof_modes": list(DOF_MODE_OPTIONS),
+                "cfg_new_param_keys": {},
                 "yaml_text": default_preset.yaml_text,
                 "yaml_download_name": "config.yaml",
                 "yaml_upload": None,
@@ -327,6 +368,46 @@ class KanamApp(TrameApp):
     # Validation & Preset Helpers
     # ------------------------------------------------------------------
 
+    def _refresh_form_derived_state(
+        self, form: dict[str, Any] | None = None
+    ) -> None:
+        current = form if form is not None else (self.state.cfg_form or {})
+        dom = current.get("domain") or {}
+        is_3d = is_3d_domain_shape(dom.get("shape"))
+        self.state.cfg_is_3d = is_3d
+        self.state.cfg_total_vf = round(
+            sum(
+                float(s.get("volume_fraction", 0.0))
+                for s in (current.get("shapes") or [])
+            ),
+            4,
+        )
+        self.state.cfg_shape_options = build_shape_select_options(
+            3 if is_3d else 2
+        )
+
+    def _sync_form_from_yaml(self) -> None:
+        try:
+            parsed = yaml_text_to_form(self.state.yaml_text)
+        except Exception:
+            return
+        self.state.cfg_form = parsed
+        self.state.dirty("cfg_form")
+        self._refresh_form_derived_state(parsed)
+
+    def _check_preset_divergence(self) -> None:
+        current_id = self.state.selected_preset
+        if current_id in PRESETS:
+            preset = PRESETS[current_id]
+            if (
+                self.state.yaml_text != preset.yaml_text
+                or (self.state.custom_shape_filename or "")
+                != (preset.custom_shape_filename or "")
+                or (self.state.custom_shape_code or "")
+                != (preset.custom_shape_code or "")
+            ):
+                self.state.selected_preset = None
+
     def _validate_current_config(self) -> None:
         res = validate_yaml_text(
             self.state.yaml_text,
@@ -340,21 +421,289 @@ class KanamApp(TrameApp):
         self.state.available_shapes_3d = sorted(ShapeRegistry.available_shapes(dim=3))
         if res.valid and "dimension" in res.summary:
             self.state.dimension_mode = "3D" if res.summary["dimension"] == 3 else "2D"
+        self._refresh_form_derived_state()
 
     @change("yaml_text", "custom_shape_filename", "custom_shape_code")
     def _on_config_edited(self, **_kwargs: Any) -> None:
-        current_id = self.state.selected_preset
-        if current_id in PRESETS:
-            preset = PRESETS[current_id]
-            if (
-                self.state.yaml_text != preset.yaml_text
-                or (self.state.custom_shape_filename or "")
-                != (preset.custom_shape_filename or "")
-                or (self.state.custom_shape_code or "")
-                != (preset.custom_shape_code or "")
-            ):
-                self.state.selected_preset = None
+        self._check_preset_divergence()
         self._validate_current_config()
+        if (
+            self._last_serialized_yaml is None
+            or self.state.yaml_text != self._last_serialized_yaml
+        ):
+            self._last_serialized_yaml = None
+            self._sync_form_from_yaml()
+
+    def _commit_form_to_yaml(self, new_form: dict[str, Any]) -> None:
+        self.state.cfg_form = new_form
+        self.state.dirty("cfg_form")
+        self._refresh_form_derived_state(new_form)
+        yaml_str = form_to_yaml_text(new_form)
+        self._last_serialized_yaml = yaml_str
+        self.state.yaml_text = yaml_str
+        self._check_preset_divergence()
+        self._validate_current_config()
+
+    @staticmethod
+    def _parse_finite_float(raw_value: Any) -> float | None:
+        if raw_value is None or isinstance(raw_value, bool):
+            return None
+        if isinstance(raw_value, str) and not raw_value.strip():
+            return None
+        try:
+            val = float(raw_value)
+        except (TypeError, ValueError):
+            return None
+        return val if math.isfinite(val) else None
+
+    def update_config_field(self, path: str, raw_value: Any) -> None:
+        """Update a scalar, boolean, or list field inside ``cfg_form`` and sync YAML."""
+        new_form = copy.deepcopy(self.state.cfg_form or {})
+        parts = path.split(".")
+        target: Any = new_form
+        for part in parts[:-1]:
+            if not isinstance(target, dict) or part not in target:
+                return
+            target = target[part]
+        leaf = parts[-1]
+        if not isinstance(target, dict):
+            return
+
+        int_bounds: dict[str, tuple[int, int | None]] = {
+            "num_cells": (1, None),
+            "num_workers": (-1, None),
+            "metadata.rng_seed": (-2_147_483_648, 2_147_483_647),
+            "solver.optimiser.iter_max": (1, None),
+            "solver.optimiser.iter_memory": (1, None),
+            "export.background": (0, 255),
+            "export.facecolor": (0, 255),
+            "export.width": (1, None),
+            "export.height": (1, None),
+            "export.dpi": (1, None),
+        }
+        positive_floats = {
+            "packing.min_gap_ratio",
+            "packing.proj_buffer_ratio",
+        }
+        float_fields = {
+            "domain.bounds.x_min",
+            "domain.bounds.x_max",
+            "domain.bounds.y_min",
+            "domain.bounds.y_max",
+            "domain.bounds.z_min",
+            "domain.bounds.z_max",
+            "solver.optimiser.epsilon",
+            "solver.optimiser.f_tol",
+        }
+        bool_fields = {
+            "packing.periodicity",
+            "packing.adjust_bounds_to_exact_vf",
+            "export.bundle",
+            "export.save_initial",
+            "export.save_convergence_plot",
+        }
+
+        if path in int_bounds:
+            f_val = self._parse_finite_float(raw_value)
+            if f_val is None:
+                return
+            i_val = int(round(f_val))
+            low, high = int_bounds[path]
+            i_val = max(low, i_val)
+            if high is not None:
+                i_val = min(high, i_val)
+            target[leaf] = i_val
+        elif path in positive_floats:
+            f_val = self._parse_finite_float(raw_value)
+            if f_val is None or f_val <= 0.0:
+                return
+            target[leaf] = f_val
+        elif path in float_fields:
+            f_val = self._parse_finite_float(raw_value)
+            if f_val is None:
+                return
+            target[leaf] = f_val
+        elif path in bool_fields:
+            target[leaf] = bool(raw_value)
+        elif path == "export.formats":
+            if not isinstance(raw_value, (list, tuple)):
+                return
+            target[leaf] = [
+                str(x).strip().lower().lstrip(".")
+                for x in raw_value
+                if str(x).strip()
+            ]
+        else:
+            target[leaf] = "" if raw_value is None else str(raw_value)
+
+        self._commit_form_to_yaml(new_form)
+
+    def add_shape_phase(self) -> None:
+        """Append a new default shape phase to ``cfg_form.shapes``."""
+        new_form = copy.deepcopy(self.state.cfg_form or {})
+        shapes = new_form.setdefault("shapes", [])
+        is_3d = is_3d_domain_shape(
+            (new_form.get("domain") or {}).get("shape")
+        )
+        dim = 3 if is_3d else 2
+        avail = ShapeRegistry.available_shapes(dim=dim)
+        default_name = (
+            ("sphere" if "sphere" in avail else avail[0])
+            if is_3d
+            else ("circle" if "circle" in avail else avail[0])
+        )
+        current_vf = sum(float(s.get("volume_fraction", 0.0)) for s in shapes)
+        remaining = round(max(0.05, min(0.15, 0.95 - current_vf)), 2)
+        shapes.append(
+            {
+                "name": default_name,
+                "volume_fraction": remaining,
+                "params": discover_shape_param_specs(default_name, dim=dim),
+            }
+        )
+        self._commit_form_to_yaml(new_form)
+
+    def remove_shape_phase(self, phase_idx: int) -> None:
+        """Remove a shape phase from ``cfg_form.shapes`` when more than one exists."""
+        new_form = copy.deepcopy(self.state.cfg_form or {})
+        shapes = new_form.get("shapes") or []
+        idx = int(phase_idx)
+        if len(shapes) <= 1 or not (0 <= idx < len(shapes)):
+            return
+        shapes.pop(idx)
+        self._commit_form_to_yaml(new_form)
+
+    def change_shape_type(self, phase_idx: int, new_shape_name: str) -> None:
+        """Switch a phase's shape type and populate its default parameter widgets."""
+        if not new_shape_name:
+            return
+        new_form = copy.deepcopy(self.state.cfg_form or {})
+        shapes = new_form.get("shapes") or []
+        idx = int(phase_idx)
+        if not (0 <= idx < len(shapes)):
+            return
+        is_3d = is_3d_domain_shape(
+            (new_form.get("domain") or {}).get("shape")
+        )
+        dim = 3 if is_3d else 2
+        norm_name = str(new_shape_name).strip().lower()
+        shapes[idx]["name"] = norm_name
+        shapes[idx]["params"] = discover_shape_param_specs(norm_name, dim=dim)
+        self._commit_form_to_yaml(new_form)
+
+    def update_shape_vf(self, phase_idx: int, raw_vf: Any) -> None:
+        """Update a shape phase's target volume fraction."""
+        f_val = self._parse_finite_float(raw_vf)
+        if f_val is None:
+            return
+        f_val = max(0.0001, min(0.9999, f_val))
+        new_form = copy.deepcopy(self.state.cfg_form or {})
+        shapes = new_form.get("shapes") or []
+        idx = int(phase_idx)
+        if not (0 <= idx < len(shapes)):
+            return
+        shapes[idx]["volume_fraction"] = round(f_val, 4)
+        self._commit_form_to_yaml(new_form)
+
+    def update_shape_param_mode(
+        self, phase_idx: int, param_idx: int, mode: str
+    ) -> None:
+        """Toggle a shape parameter between ``'constant'`` and ``'distribution'``."""
+        if mode not in ("constant", "distribution"):
+            return
+        new_form = copy.deepcopy(self.state.cfg_form or {})
+        shapes = new_form.get("shapes") or []
+        s_idx, p_idx = int(phase_idx), int(param_idx)
+        if not (0 <= s_idx < len(shapes)):
+            return
+        params = shapes[s_idx].get("params") or []
+        if not (0 <= p_idx < len(params)):
+            return
+        p = params[p_idx]
+        p["mode"] = mode
+        if mode == "distribution":
+            p["dist"] = p.get("dist") or "uniform"
+            p["loc"] = float(p.get("value", p.get("loc", 1.0)))
+            p["scale"] = max(0.0, float(p.get("scale", 0.0)))
+        else:
+            p["value"] = float(p.get("loc", p.get("value", 1.0)))
+        self._commit_form_to_yaml(new_form)
+
+    def update_shape_param_field(
+        self, phase_idx: int, param_idx: int, field: str, raw_val: Any
+    ) -> None:
+        """Update ``value``, ``dist``, ``loc``, or ``scale`` on a shape parameter."""
+        new_form = copy.deepcopy(self.state.cfg_form or {})
+        shapes = new_form.get("shapes") or []
+        s_idx, p_idx = int(phase_idx), int(param_idx)
+        if not (0 <= s_idx < len(shapes)):
+            return
+        params = shapes[s_idx].get("params") or []
+        if not (0 <= p_idx < len(params)):
+            return
+        p = params[p_idx]
+
+        if field == "dist":
+            dist_name = str(raw_val or "").strip()
+            if not dist_name:
+                return
+            p["dist"] = dist_name
+        elif field in ("value", "loc", "scale"):
+            f_val = self._parse_finite_float(raw_val)
+            if f_val is None:
+                return
+            if field == "scale":
+                f_val = max(0.0, f_val)
+            p[field] = f_val
+            # Recompute slider bounds cleanly if value exceeds current range
+            refreshed = make_param_entry(
+                p["key"],
+                (
+                    f"{p['dist']}({p['loc']}, {p['scale']})"
+                    if p.get("mode") == "distribution"
+                    else p["value"]
+                ),
+                label=p.get("label"),
+            )
+            for bound_k in ("min", "max", "loc_min", "loc_max", "scale_max"):
+                p[bound_k] = refreshed[bound_k]
+        else:
+            return
+
+        self._commit_form_to_yaml(new_form)
+
+    def add_shape_param(self, phase_idx: int, raw_key: str) -> None:
+        """Add a custom geometric parameter row to a shape phase."""
+        key = str(raw_key or "").strip()
+        if not key:
+            return
+        new_form = copy.deepcopy(self.state.cfg_form or {})
+        shapes = new_form.get("shapes") or []
+        idx = int(phase_idx)
+        if not (0 <= idx < len(shapes)):
+            return
+        params = shapes[idx].setdefault("params", [])
+        if any(p.get("key") == key for p in params):
+            return
+        params.append(make_param_entry(key, 1.0))
+        pending_keys = dict(self.state.cfg_new_param_keys or {})
+        pending_keys[idx] = ""
+        self.state.cfg_new_param_keys = pending_keys
+        self.state.dirty("cfg_new_param_keys")
+        self._commit_form_to_yaml(new_form)
+
+    def remove_shape_param(self, phase_idx: int, param_idx: int) -> None:
+        """Remove a parameter from a shape phase when more than one exists."""
+        new_form = copy.deepcopy(self.state.cfg_form or {})
+        shapes = new_form.get("shapes") or []
+        s_idx, p_idx = int(phase_idx), int(param_idx)
+        if not (0 <= s_idx < len(shapes)):
+            return
+        params = shapes[s_idx].get("params") or []
+        if len(params) <= 1 or not (0 <= p_idx < len(params)):
+            return
+        params.pop(p_idx)
+        self._commit_form_to_yaml(new_form)
 
     def load_preset(
         self, preset_id: str | None, *, go_to_studio: bool = False
@@ -377,6 +726,7 @@ class KanamApp(TrameApp):
             return
         with self.state:
             with self.state.suppress_change_listeners("selected_preset"):
+                self._last_serialized_yaml = None
                 self.state.selected_preset = preset.id
                 self.state.yaml_text = preset.yaml_text
                 self.state.custom_shape_filename = (
@@ -401,6 +751,7 @@ class KanamApp(TrameApp):
                     "custom_shape_code",
                 )
                 self._validate_current_config()
+                self._sync_form_from_yaml()
 
     @change("selected_preset")
     def _on_preset_changed(self, selected_preset: str | None, **_kwargs: Any) -> None:
@@ -424,6 +775,7 @@ class KanamApp(TrameApp):
         if cf is None:
             return
         try:
+            self._last_serialized_yaml = None
             self.state.yaml_text = cf.content.decode("utf-8")
             self.state.yaml_download_name = cf.name or "config.yaml"
             self.state.run_error = ""
@@ -2146,193 +2498,9 @@ class KanamApp(TrameApp):
             v_show="active_page === 'studio'", fluid=True, classes="pa-0"
         ):
             with v3.VRow():
-                # ---------------- LEFT COLUMN: YAML & Solver Controls ----------------
+                # ---------------- LEFT COLUMN: Widget / YAML Config & Solver Controls ----------------
                 with v3.VCol(v_show="!studio_sidebar_collapsed", cols="12", lg="5"):
-                    with v3.VCard(variant="outlined", classes="mb-3"):
-                        with v3.VCardTitle(
-                            classes="d-flex align-center justify-space-between"
-                        ):
-                            html.Span(
-                                "YAML Configuration",
-                                classes="text-subtitle-1 font-weight-bold",
-                            )
-                            with html.Div(classes="d-flex ga-2"):
-                                v3.VBtn(
-                                    "Download YAML",
-                                    size="small",
-                                    variant="tonal",
-                                    prepend_icon="mdi-download",
-                                    click="utils.download(yaml_download_name || 'config.yaml', yaml_text, 'text/yaml')",
-                                )
-
-                        with v3.VCardText():
-                            with v3.VRow(
-                                dense=True, align="center", classes="mb-2"
-                            ):
-                                with v3.VCol(cols="12", sm="6"):
-                                    v3.VSelect(
-                                        model_value=("selected_preset",),
-                                        update_modelValue=(
-                                            self.load_preset,
-                                            "[$event]",
-                                        ),
-                                        items=("preset_options",),
-                                        item_title="title",
-                                        item_value="value",
-                                        label="Preset",
-                                        placeholder="Custom / Select preset...",
-                                        variant="outlined",
-                                        density="compact",
-                                        hide_details=True,
-                                    )
-                                with v3.VCol(cols="12", sm="6"):
-                                    v3.VFileInput(
-                                        v_model=("yaml_upload", None),
-                                        label="Upload YAML/JSON",
-                                        accept=".yaml,.yml,.json",
-                                        variant="outlined",
-                                        density="compact",
-                                        prepend_icon="",
-                                        prepend_inner_icon="mdi-upload",
-                                        hide_details=True,
-                                    )
-
-                            v3.VTextarea(
-                                v_model=("yaml_text",),
-                                label="Configuration YAML",
-                                variant="outlined",
-                                rows=15,
-                                auto_grow=False,
-                                no_resize=False,
-                                classes="mt-2 font-monospace",
-                                style="font-family: monospace; font-size: 12.5px;",
-                                hide_details=True,
-                            )
-
-                            # Custom shape optional module panel
-                            with v3.VExpansionPanels(
-                                classes="mt-3", variant="accordion"
-                            ):
-                                with v3.VExpansionPanel():
-                                    v3.VExpansionPanelTitle(
-                                        "Custom Shapes (.py) — Optional"
-                                    )
-                                    with v3.VExpansionPanelText():
-                                        with v3.VRow(
-                                            dense=True, classes="mb-2"
-                                        ):
-                                            with v3.VCol(cols="6"):
-                                                v3.VTextField(
-                                                    v_model=(
-                                                        "custom_shape_filename",
-                                                        "",
-                                                    ),
-                                                    label="Filename (e.g. cshape.py)",
-                                                    variant="outlined",
-                                                    density="compact",
-                                                    hide_details=True,
-                                                )
-                                            with v3.VCol(cols="6"):
-                                                v3.VFileInput(
-                                                    v_model=(
-                                                        "custom_shape_upload",
-                                                        None,
-                                                    ),
-                                                    label="Upload .py",
-                                                    accept=".py",
-                                                    variant="outlined",
-                                                    density="compact",
-                                                    prepend_icon="",
-                                                    prepend_inner_icon="mdi-upload",
-                                                    hide_details=True,
-                                                )
-                                        v3.VTextarea(
-                                            v_model=("custom_shape_code", ""),
-                                            label="Python custom shape implementation",
-                                            variant="outlined",
-                                            rows=8,
-                                            style="font-family: monospace; font-size: 12px;",
-                                            hide_details=True,
-                                        )
-
-                            # Validation banner
-                            v3.VAlert(
-                                v_if="config_valid",
-                                type="success",
-                                variant="tonal",
-                                density="compact",
-                                text=("config_status_msg",),
-                                classes="mt-3",
-                            )
-                            v3.VAlert(
-                                v_else=True,
-                                type="error",
-                                variant="tonal",
-                                density="compact",
-                                text=("config_status_msg",),
-                                classes="mt-3",
-                            )
-
-                            v3.VAlert(
-                                v_if="run_error",
-                                type="error",
-                                variant="outlined",
-                                density="compact",
-                                text=("run_error",),
-                                classes="mt-2",
-                            )
-
-                            # Action buttons
-                            with v3.VRow(dense=True, classes="mt-3"):
-                                with v3.VCol(cols="6"):
-                                    v3.VBtn(
-                                        "Preview Initial",
-                                        block=True,
-                                        variant="outlined",
-                                        color="secondary",
-                                        prepend_icon="mdi-eye-outline",
-                                        disabled=(
-                                            "!config_valid || is_running",
-                                        ),
-                                        click=self.preview_initial,
-                                    )
-                                with v3.VCol(cols="6"):
-                                    v3.VBtn(
-                                        "Run Optimise",
-                                        v_if="!is_running",
-                                        block=True,
-                                        variant="flat",
-                                        color="primary",
-                                        prepend_icon="mdi-play",
-                                        disabled=("!config_valid",),
-                                        click=self.run_optimisation,
-                                    )
-                                    v3.VBtn(
-                                        "Cancel",
-                                        v_else=True,
-                                        block=True,
-                                        variant="flat",
-                                        color="error",
-                                        prepend_icon="mdi-stop",
-                                        click=self.cancel_optimisation,
-                                    )
-
-                            # Progress readout
-                            with html.Div(classes="mt-3"):
-                                v3.VProgressLinear(
-                                    model_value=("progress_pct", 0),
-                                    indeterminate=(
-                                        "is_running && progress_pct === 0",
-                                    ),
-                                    color="primary",
-                                    height=8,
-                                    rounded=True,
-                                    classes="mb-1",
-                                )
-                                html.Div(
-                                    "{{ progress_text }}",
-                                    classes="text-caption text-medium-emphasis",
-                                )
+                    build_studio_config_panel(self)
 
                 # ---------------- RIGHT COLUMN: Multi-Cell Viewer & Export ----------------
                 with v3.VCol(cols="12", lg=("studio_sidebar_collapsed ? 12 : 7",)):

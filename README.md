@@ -16,8 +16,8 @@ Sample generated **2D** cells with $65\%$ area fraction occupied by elliptical a
 
 | Initial Random Cell | Optimized Non-Overlapping Cell |
 | :-----------------: | :----------------------------: |
-| ![Example initial output](docs/_static/sample_cells/initial_0.png) | ![Example final output](docs/_static/sample_cells/final_0.png) |
-| ![Example initial output](docs/_static/sample_cells/initial_1.png) | ![Example final output](docs/_static/sample_cells/final_1.png) |
+| <img src="docs/_static/sample_cells/initial_0.png" width="220" alt="Example initial output 0" /> | <img src="docs/_static/sample_cells/final_0.png" width="220" alt="Example final output 0" /> |
+| <img src="docs/_static/sample_cells/initial_1.png" width="220" alt="Example initial output 1" /> | <img src="docs/_static/sample_cells/final_1.png" width="220" alt="Example final output 1" /> |
 
 Sample generated **3D** periodic spherical RVE with $30\%$ volume fraction (clipped cleanly to the domain box):
 
@@ -29,57 +29,82 @@ Sample generated **3D** periodic spherical RVE with $30\%$ volume fraction (clip
 
 ## Installation
 
-### Option A: Guided Standalone Installer (No Python Setup Required)
+### Standard Python Installation (`pip` or `uv`)
 
-Run a single script that provisions Python 3.14 + a self-contained environment (via `uv`) inside any chosen folder and creates direct browser UI & CLI launchers:
-
-* **Linux / macOS:**
-
-  ```bash
-  # Install (prompts for directory if --dir is omitted; defaults to ~/kanam-studio)
-  bash scripts/install.sh --dir ~/kanam-studio
-
-  # Launch the browser studio (double-click Launch-Kanam-UI.command on macOS)
-  ~/kanam-studio/launch-kanam-ui.sh
-
-  # Upgrade an existing installation in place
-  bash scripts/install.sh --dir ~/kanam-studio --upgrade
-
-  # Uninstall cleanly (verifies the .kanam-install marker before removing)
-  bash scripts/install.sh --dir ~/kanam-studio --uninstall
-  ```
-
-* **Windows (PowerShell):**
-
-  ```powershell
-  # Install
-  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio"
-  # Launch: double-click Launch-Kanam-UI.bat inside that folder
-
-  # Upgrade
-  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio" -Upgrade
-
-  # Uninstall cleanly (verifies the .kanam-install marker before removing)
-  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio" -Uninstall
-  ```
-
-> Because everything lives inside the chosen directory, deleting that folder manually also removes the installation completely without affecting any system Python.
-
-### Option B: Standard `pip` or `uv`
+Requires Python 3.14 or newer:
 
 ```bash
 pip install kanam
+
 # Optional interactive web studio & 3D PyVista visualization:
 pip install "kanam[ui]"      # Trame studio + PyVista
 pip install "kanam[viz3d]"   # PyVista 3D rendering/mesh export only
 ```
 
-Or for development with [uv](https://docs.astral.sh/uv/):
+Or with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv pip install "kanam[ui]"
+```
+
+### Guided Standalone Installer (No Python Setup Required)
+
+Run a single script that provisions Python 3.14 + a self-contained environment (via `uv`) inside any chosen folder and creates direct browser UI & CLI launchers:
+
+<details>
+<summary><strong>Linux / macOS</strong></summary>
+
+```bash
+# Install (prompts for directory if --dir is omitted; defaults to ~/kanam-studio)
+bash scripts/install.sh --dir ~/kanam-studio
+
+# Launch the browser studio (double-click Launch-Kanam-UI.command on macOS)
+~/kanam-studio/launch-kanam-ui.sh
+
+# Upgrade an existing installation in place
+bash scripts/install.sh --dir ~/kanam-studio --upgrade
+
+# Uninstall cleanly (verifies the .kanam-install marker before removing)
+bash scripts/install.sh --dir ~/kanam-studio --uninstall
+```
+
+</details>
+
+<details>
+<summary><strong>Windows (PowerShell)</strong></summary>
+
+```powershell
+# Install
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio"
+# Launch: double-click Launch-Kanam-UI.bat inside that folder
+
+# Upgrade
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio" -Upgrade
+
+# Uninstall cleanly (verifies the .kanam-install marker before removing)
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio" -Uninstall
+```
+
+</details>
+
+> Because everything lives inside the chosen directory, deleting that folder manually also removes the installation completely without affecting any system Python.
+
+### Developer Installation (From Source)
+
+Clone the repository and install with [uv](https://docs.astral.sh/uv/) (or `pip` in editable mode):
 
 ```bash
 git clone https://github.com/338rajesh/kanam.git
 cd kanam
-uv sync
+uv sync --all-extras
+```
+
+Or using `pip`:
+
+```bash
+git clone https://github.com/338rajesh/kanam.git
+cd kanam
+pip install -e ".[ui]"
 ```
 
 ---
@@ -161,6 +186,9 @@ final_cell.plot(
 
 Kanam is completely driven by declarative YAML configuration files:
 
+<details>
+<summary><strong>View full 2D <code>config.yaml</code> example</strong></summary>
+
 ```yaml
 # ============================================================================
 # Kanam Configuration
@@ -218,6 +246,8 @@ export:
   dpi: 100
 ```
 
+</details>
+
 ---
 
 ## User-Defined Custom Shapes
@@ -267,6 +297,9 @@ class Stadium(gb.Shape2D):
 
 ### 2. Specifying in `config.yaml` or CLI
 
+<details>
+<summary><strong>View custom shape <code>config.yaml</code> &amp; CLI snippet</strong></summary>
+
 Include the script in your configuration file:
 
 ```yaml
@@ -287,6 +320,8 @@ Or pass via the CLI flag:
 kanam config.yaml --custom-shapes shapes/my_custom_shapes.py
 ```
 
+</details>
+
 ---
 
 ## Interactive Web Studio (`kanam-ui`)
@@ -303,13 +338,13 @@ kanam-ui
 
 ![Kanam Studio Home](docs/_static/ui/KanamUIHome.png)
 
-**Generate Studio — Live YAML Editor & Interactive 2D PyVista Viewport:**
+**Generate Studio — Live YAML Editor & 2D Viewport:**
 
-![Kanam Generate Studio](docs/_static/ui/KanamUI2DView.png.png)
+![Kanam Generate Studio](docs/_static/ui/KanamUI2DView.png)
 
 **Generate Studio — Live YAML Editor & Interactive 3D PyVista Viewport:**
 
-![Kanam Generate Studio](docs/_static/ui/KanamUI3DView.png.png)
+![Kanam Generate Studio](docs/_static/ui/KanamUI3DView.png)
 
 **Cell Inspector — Saved RVE Metrics, Planar Slicing & Mesh Export:**
 
@@ -318,6 +353,9 @@ kanam-ui
 ---
 
 ## 3D Spherical RVE Example
+
+<details>
+<summary><strong>View 3D cuboid <code>config.yaml</code> example</strong></summary>
 
 ```yaml
 domain:
@@ -336,6 +374,8 @@ shapes:
     params:
       radius: uniform(0.8, 0.5)
 ```
+
+</details>
 
 ---
 

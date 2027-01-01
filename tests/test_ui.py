@@ -1106,3 +1106,133 @@ def test_ui_batch_statistics_jsonl_and_inspector_local_path(tmp_path):
     assert app2.state.has_inspector_cell is True
     assert app2.state.inspector_cell_count == 3
     assert app2.state.inspector_file_path == str(jsonl_path)
+
+
+def test_config_form_roundtrip_and_custom_shape_discovery():
+    from pathlib import Path
+
+    from kanam.ui.config_form import (
+        discover_shape_param_specs,
+        form_to_yaml_text,
+        yaml_text_to_form,
+    )
+
+    # Roundtrip all built-in presets through cfg_form -> YAML -> validate
+    for preset_id, preset in PRESETS.items():
+        form = yaml_text_to_form(preset.yaml_text)
+        res = validate_yaml_text(
+            form_to_yaml_text(form),
+            custom_shape_filename=preset.custom_shape_filename,
+            custom_shape_code=preset.custom_shape_code,
+        )
+        assert res.valid, f"{preset_id} failed roundtrip: {res.message}"
+
+    # Demo config (uses max_iter, num_workers, bundle, color_mode, etc.)
+    demo_yaml = (Path(__file__).resolve().parents[1] / "demo" / "config.yaml").read_text(
+        encoding="utf-8"
+    )
+    demo_form = yaml_text_to_form(demo_yaml)
+    assert demo_form["num_cells"] == 2
+    assert demo_form["num_workers"] == 1
+    assert demo_form["solver"]["optimiser"]["iter_key"] == "max_iter"
+    assert demo_form["solver"]["optimiser"]["iter_max"] == 1000
+    assert demo_form["shapes"][1]["params"][2]["mode"] == "distribution"
+    assert demo_form["shapes"][1]["params"][2]["dist"] == "uniform"
+    assert validate_yaml_text(form_to_yaml_text(demo_form)).valid
+
+    # Custom CShape discovery (after loading via validate_yaml_text)
+    c_preset = PRESETS["custom_cshape"]
+    assert validate_yaml_text(
+        c_preset.yaml_text,
+        custom_shape_filename=c_preset.custom_shape_filename,
+        custom_shape_code=c_preset.custom_shape_code,
+    ).valid
+    c_params = discover_shape_param_specs("cshape", dim=2)
+    assert [p["key"] for p in c_params] == ["r_small", "r_curve", "c_theta"]
+
+
+def test_studio_widget_builder_and_yaml_sync():
+    import yaml
+
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from kanam.ui.app import create_app
+
+    server = get_server(name="test_studio_widgets", client_type="vue3")
+    app = create_app(server=server)
+    app.state.ready()
+    html_str = app.ui.html
+    assert "html-error" not in html_str
+    assert app.state.studio_config_mode == "form"
+    assert "Widgets" in html_str
+    assert "Metadata &amp; Execution" in html_str or "Metadata & Execution" in html_str
+    assert "Inclusion Shapes" in html_str
+    assert "Add Phase" in html_str
+    assert "Volume Fraction" in html_str
+
+    # 1) Edit scalar, packing, solver, export fields via widget callbacks
+    app.update_config_field("num_cells", 2)
+    app.update_config_field("metadata.rng_seed", 11)
+    app.update_config_field("packing.periodicity", False)
+    app.update_config_field("solver.init_method", "lhs")
+    app.update_config_field("export.color_mode", "binary")
+    assert app.state.selected_preset is None
+    assert app.state.config_valid is True
+
+    parsed = yaml.safe_load(app.state.yaml_text)
+    assert parsed["num_cells"] == 2
+    assert parsed["metadata"]["rng_seed"] == 11
+    assert parsed["packing"]["periodicity"] is False
+    assert parsed["solver"]["init_method"] == "lhs"
+    assert parsed["export"]["color_mode"] == "binary"
+
+    # 2) Add second shape phase, switch type to Ellipse, toggle mode & edit params
+    app.add_shape_phase()
+    assert len(app.state.cfg_form["shapes"]) == 2
+    app.change_shape_type(1, "ellipse")
+    assert [p["key"] for p in app.state.cfg_form["shapes"][1]["params"]] == [
+        "semi_major_length",
+        "semi_minor_length",
+        "major_axis_angle",
+    ]
+    app.update_shape_vf(1, 0.25)
+    app.update_shape_param_mode(0, 0, "constant")
+    app.update_shape_param_field(0, 0, "value", 1.25)
+    app.update_shape_param_mode(1, 0, "distribution")
+    app.update_shape_param_field(1, 0, "dist", "norm")
+    app.update_shape_param_field(1, 0, "loc", 2.0)
+    app.update_shape_param_field(1, 0, "scale", 0.2)
+    assert app.state.cfg_total_vf == pytest.approx(0.6)
+    assert app.state.config_valid is True
+
+    parsed2 = yaml.safe_load(app.state.yaml_text)
+    assert parsed2["shapes"][0]["params"]["radius"] == pytest.approx(1.25)
+    assert parsed2["shapes"][1]["params"]["semi_major_length"] == "norm(2.0, 0.2)"
+
+    # Preview initial works directly from widget-generated YAML
+    app.preview_initial()
+    assert len(app.state.cell_items) == 2
+
+    # 3) Add/remove custom param & remove phase
+    app.add_shape_param(0, "extra_param")
+    assert any(p["key"] == "extra_param" for p in app.state.cfg_form["shapes"][0]["params"])
+    app.remove_shape_param(0, 1)
+    assert len(app.state.cfg_form["shapes"][0]["params"]) == 1
+    app.remove_shape_phase(1)
+    assert len(app.state.cfg_form["shapes"]) == 1
+
+    # 4) Switching to 3D preset updates cfg_is_3d, shape options, and widgets
+    app.load_preset("periodic_spheres_3d", go_to_studio=True)
+    assert app.state.cfg_is_3d is True
+    assert app.state.cfg_form["domain"]["shape"] == "cuboid"
+    assert [opt["value"] for opt in app.state.cfg_shape_options] == ["sphere"]
+
+    # 5) Editing raw YAML syncs back into cfg_form widgets
+    with app.state:
+        app.state.yaml_text = PRESETS["periodic_multiphase"].yaml_text
+    assert app.state.cfg_is_3d is False
+    assert app.state.cfg_form["metadata"]["title"] == "dual-phase-composite"
+    assert len(app.state.cfg_form["shapes"]) == 2
+
