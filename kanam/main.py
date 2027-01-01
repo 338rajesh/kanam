@@ -221,6 +221,7 @@ def _execute_single_cell(
     track_history: bool,
     keep_initial_for_record: bool,
     keep_record: bool,
+    keep_final_dict: bool = False,
     progress_callback: Callable[[int, int, int, int, float, float], bool | None]
     | None = None,
 ) -> tuple[
@@ -494,6 +495,8 @@ def _execute_single_cell(
                 sol=solution,
                 f_path=out_dir / f"fg_variation_{index}.png",
             )
+    if final_cell_dict is None and keep_final_dict:
+        final_cell_dict = final_cell.to_dict()
 
     summary = CellSummary(
         index=index,
@@ -532,6 +535,7 @@ def _worker_task(
     index: int,
     export_files: bool,
     track_history: bool,
+    keep_final_dict: bool = False,
 ) -> tuple[
     CellSummary,
     dict[str, Any] | None,
@@ -549,6 +553,7 @@ def _worker_task(
             track_history=track_history,
             keep_initial_for_record=False,
             keep_record=False,
+            keep_final_dict=keep_final_dict,
             progress_callback=None,
         )
     )
@@ -824,6 +829,7 @@ def _generate_batch_core(
     worker_log_level: str | None = None,
     workers_override: int | None = None,
     custom_shape_paths: tuple[str, ...] = (),
+    stats: bool = False,
 ) -> list[CellSummary]:
     """
     Execute memory-efficient batch generation (sequential or parallel).
@@ -836,6 +842,12 @@ def _generate_batch_core(
     raw_workers = cfg.num_workers if workers_override is None else workers_override
     effective_workers = _resolve_worker_count(raw_workers, cfg.num_cells)
     track_history = do_export and cfg.export.save_convergence_plot
+    has_geom_export = do_export and any(
+        f in ("json", "jsonl", "yaml", "yml", "pkl", "pickle")
+        for f in cfg.export.formats
+    )
+    collect_final_dicts = stats and not has_geom_export
+    collected_dicts: list[tuple[int, int, str, dict[str, Any]]] = []
 
     if do_export:
         effective_for_save = (
@@ -897,7 +909,12 @@ def _generate_batch_core(
             ) as executor:
                 futures = [
                     executor.submit(
-                        _worker_task, cfg, idx, do_export, track_history
+                        _worker_task,
+                        cfg,
+                        idx,
+                        do_export,
+                        track_history,
+                        collect_final_dicts,
                     )
                     for idx in range(cfg.num_cells)
                 ]
@@ -912,6 +929,10 @@ def _generate_batch_core(
                         final_writer.add(summary, final_dict, final_rgb)
                     if init_writer is not None:
                         init_writer.add(summary, init_dict, init_rgb)
+                    if collect_final_dicts and final_dict is not None:
+                        collected_dicts.append(
+                            (summary.index, summary.seed, summary.status, final_dict)
+                        )
                     if bar is not None:
                         bar.update(summary.status)
                     else:
@@ -940,12 +961,17 @@ def _generate_batch_core(
                     track_history=track_history,
                     keep_initial_for_record=False,
                     keep_record=False,
+                    keep_final_dict=collect_final_dicts,
                 )
                 summaries.append(summary)
                 if final_writer is not None:
                     final_writer.add(summary, final_dict, final_rgb)
                 if init_writer is not None:
                     init_writer.add(summary, init_dict, init_rgb)
+                if collect_final_dicts and final_dict is not None:
+                    collected_dicts.append(
+                        (summary.index, summary.seed, summary.status, final_dict)
+                    )
                 if bar is not None:
                     bar.update(summary.status)
     except BaseException:
@@ -960,6 +986,79 @@ def _generate_batch_core(
             init_writer.close()
 
     summaries.sort(key=lambda s: s.index)
+    if stats:
+        from .stats import (
+            compute_batch_statistics,
+            compute_cell_statistics,
+            compute_statistics_from_paths,
+            format_statistics_table,
+            save_statistics_report,
+        )
+
+        stats_dir = out_dir / "stats"
+        if has_geom_export:
+            stat_res = compute_statistics_from_paths(
+                [out_dir],
+                custom_shapes=custom_shape_paths,
+                periodic=cfg.packing.periodicity,
+                num_workers=effective_workers,
+                store_per_cell=False,
+            )
+            single_cell = None
+            if cfg.num_cells == 1:
+                from .stats import _load_bundle_entries
+
+                if (out_dir / "batch.jsonl").is_file():
+                    from .batch import load_batch_cells
+
+                    loaded_cells = load_batch_cells(out_dir / "batch.jsonl")
+                    if loaded_cells:
+                        single_cell = loaded_cells[0]
+                else:
+                    for ext in ("json", "yaml", "yml", "pkl", "pickle"):
+                        cand = out_dir / f"final_0.{ext}"
+                        if cand.is_file():
+                            single_cell = _load_bundle_entries(cand)[0][3]
+                            break
+            save_statistics_report(
+                stat_res,
+                stats_dir,
+                cell=single_cell,
+                include_per_cell_json=(cfg.num_cells <= 200),
+            )
+        else:
+            collected_dicts.sort(key=lambda item: item[0])
+            cells = [Cell.from_dict(item[3]) for item in collected_dicts]
+            if len(cells) == 1:
+                idx0, seed0, status0, _ = collected_dicts[0]
+                stat_res = compute_cell_statistics(
+                    cells[0],
+                    periodic=cfg.packing.periodicity,
+                    include_voronoi_polygons=(cells[0].dimension == 2),
+                    index=idx0,
+                    seed=seed0,
+                    status=status0,
+                )
+                save_statistics_report(stat_res, stats_dir, cell=cells[0])
+            else:
+                stat_res = compute_batch_statistics(
+                    cells,
+                    periodic=cfg.packing.periodicity,
+                    num_workers=effective_workers,
+                    store_per_cell=False,
+                    indices=[item[0] for item in collected_dicts],
+                    seeds=[item[1] for item in collected_dicts],
+                    statuses=[item[2] for item in collected_dicts],
+                    custom_shapes=custom_shape_paths,
+                )
+                save_statistics_report(
+                    stat_res,
+                    stats_dir,
+                    include_per_cell_json=(len(cells) <= 200),
+                )
+        print()
+        print(format_statistics_table(stat_res))
+        print(f"Saved statistical validation outputs to {stats_dir}")
     return summaries
 
 
@@ -1216,6 +1315,7 @@ def generate_batch(
     export_files: bool = True,
     p_bar: bool = True,
     progress: bool = False,
+    stats: bool = False,
     profile: bool = False,
     profile_output: str | Path | None = None,
     profile_lines: int = 25,
@@ -1257,6 +1357,7 @@ def generate_batch(
         "worker_log_level": worker_log_level,
         "workers_override": num_workers,
         "custom_shape_paths": cs_paths,
+        "stats": stats,
     }
     try:
         if profile:
@@ -1393,6 +1494,7 @@ def build_parser() -> argparse.ArgumentParser:
     Subcommands:
     - ``kanam generate <config_file> [...]``
     - ``kanam export <input_file> [...]``
+    - ``kanam stats <inputs...> [...]`` (alias: ``metrics``)
     """
     _log_levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
@@ -1474,6 +1576,11 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="*",
         default=None,
         help="Optional paths to Python files defining custom shapes to register.",
+    )
+    gen_parser.add_argument(
+        "--stats",
+        action="store_true",
+        help="Compute statistical validation metrics and save reports under <output_dir>/stats.",
     )
 
     # ------------------------------------------------------------------
@@ -1606,7 +1713,156 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Overwrite existing output file(s).",
     )
+
+    # ------------------------------------------------------------------
+    # kanam stats (alias: metrics)
+    # ------------------------------------------------------------------
+    stats_parser = subparsers.add_parser(
+        "stats",
+        aliases=["metrics"],
+        help=(
+            "Compute statistical validation metrics (Voronoi CV, NND, "
+            "orientation CDF, Ripley's K/L, RDF) for single or multiple RVEs."
+        ),
+    )
+    stats_parser.add_argument(
+        "inputs",
+        nargs="+",
+        type=str,
+        help=(
+            "Input cell file(s) (.json, .jsonl, .yaml, .pkl), a batch archive, "
+            "or a directory containing generated cells."
+        ),
+    )
+    stats_parser.add_argument(
+        "-o",
+        "--output-dir",
+        type=str,
+        default=None,
+        help=(
+            "Optional directory to save stats.json, CSV summaries, and "
+            "statistical validation plots."
+        ),
+    )
+    stats_parser.add_argument(
+        "--metrics",
+        nargs="+",
+        default=["all"],
+        choices=["all", "voronoi", "nnd", "orientation", "ripley", "rdf"],
+        help="Metrics to evaluate (default: all).",
+    )
+    per_group = stats_parser.add_mutually_exclusive_group()
+    per_group.add_argument(
+        "--periodic",
+        dest="periodic",
+        action="store_true",
+        default=None,
+        help="Treat input cells as periodic (default: auto-detect per cell).",
+    )
+    per_group.add_argument(
+        "--no-periodic",
+        dest="periodic",
+        action="store_false",
+        default=None,
+        help="Treat input cells as non-periodic with box edge correction.",
+    )
+    stats_parser.add_argument(
+        "--r-max",
+        type=float,
+        default=None,
+        help="Maximum radial distance for Ripley's K/L and RDF (default: 0.5 * min side).",
+    )
+    stats_parser.add_argument(
+        "--n-bins",
+        type=int,
+        default=60,
+        help="Number of radial bins for Ripley's K/L and RDF (default: 60).",
+    )
+    stats_parser.add_argument(
+        "--reference-radius",
+        type=float,
+        default=None,
+        help="Override normalizing characteristic radius R (default: mean equivalent radius).",
+    )
+    stats_parser.add_argument(
+        "--per-cell",
+        action="store_true",
+        help="Include per-cell metric rows inside stats.json when saving to -o / --json.",
+    )
+    stats_parser.add_argument(
+        "--plot-format",
+        type=str,
+        default="png",
+        choices=["png", "pdf", "none"],
+        help="Plot format when saving to -o / --output-dir (default: png).",
+    )
+    stats_parser.add_argument(
+        "--dpi",
+        type=int,
+        default=150,
+        help="Plot DPI when saving figures (default: 150).",
+    )
+    stats_sel_group = stats_parser.add_mutually_exclusive_group()
+    stats_sel_group.add_argument(
+        "--range",
+        dest="range_spec",
+        type=str,
+        default=None,
+        help="Python-style slice start:stop[:step] (e.g. 0:100 or 0:100:2).",
+    )
+    stats_sel_group.add_argument(
+        "--indices",
+        type=str,
+        default=None,
+        help="Explicit comma-separated cell indices (e.g. 0,5,42).",
+    )
+    stats_parser.add_argument(
+        "--custom-shapes",
+        nargs="*",
+        default=None,
+        help="Optional custom shape Python files needed when loading geometry.",
+    )
+    stats_parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Parallel worker processes for batch metrics (default: 1; 0/-1 = all CPUs).",
+    )
+    stats_parser.add_argument(
+        "--progress",
+        action="store_true",
+        help="Show a single-line progress bar during batch evaluation.",
+    )
+    stats_parser.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Print JSON metrics payload to stdout instead of a formatted table.",
+    )
     return parser
+
+
+def _count_cells_in_inputs(inputs: Sequence[str | Path]) -> int | None:
+    """Count total cells in a single JSONL/bundle input for --range/--indices parsing."""
+    from .batch import count_jsonl_records
+    from .stats import _load_bundle_entries
+
+    paths = [Path(p).expanduser() for p in inputs]
+    if len(paths) == 1 and paths[0].is_dir():
+        for name in ("batch.jsonl", "batch.json", "batch.yaml", "batch.yml", "batch.pkl"):
+            cand = paths[0] / name
+            if cand.is_file():
+                paths = [cand]
+                break
+    if len(paths) == 1 and paths[0].is_file():
+        ext = paths[0].suffix.lower()
+        if ext == ".jsonl":
+            return count_jsonl_records(paths[0])
+        if ext in (".json", ".yaml", ".yml", ".pkl", ".pickle"):
+            return len(_load_bundle_entries(paths[0]))
+    if len(paths) > 1:
+        return len(paths)
+    return None
 
 
 def main() -> None:
@@ -1623,11 +1879,104 @@ def main() -> None:
             output_dir=args.output_dir,
             num_workers=args.workers,
             progress=args.progress,
+            stats=args.stats,
             profile=args.profile,
             profile_output=args.profile_output,
             profile_lines=args.profile_lines,
             profile_sort=args.profile_sort,
         )
+    elif args.command in ("stats", "metrics"):
+        from .batch import parse_indices_spec, parse_range_spec
+        from .stats import (
+            BatchStatistics,
+            CellStatistics,
+            compute_statistics_from_paths,
+            format_statistics_table,
+            save_statistics_report,
+        )
+
+        indices: list[int] | None = None
+        n_total: int | None = None
+        if args.range_spec is not None or args.indices is not None:
+            n_total = _count_cells_in_inputs(args.inputs)
+            if n_total is None:
+                parser.error(
+                    "Unable to resolve cell count for --range / --indices on the given inputs."
+                )
+            if args.range_spec is not None:
+                indices = parse_range_spec(args.range_spec, n_total)
+            else:
+                indices = parse_indices_spec(args.indices, n_total)
+
+        expected = len(indices) if indices is not None else n_total
+        bar = (
+            _BatchProgressBar(expected, label="Analyzing")
+            if args.progress and expected is not None and expected > 1
+            else None
+        )
+        aborted = False
+        if bar is not None:
+            bar.start()
+        try:
+            result = compute_statistics_from_paths(
+                args.inputs,
+                indices=indices,
+                custom_shapes=args.custom_shapes,
+                periodic=args.periodic,
+                r_max=args.r_max,
+                n_bins=args.n_bins,
+                reference_radius=args.reference_radius,
+                metrics=args.metrics,
+                num_workers=args.workers,
+                store_per_cell=False,
+                on_progress=(
+                    (lambda _done, _tot: bar.update("success"))
+                    if bar is not None
+                    else None
+                ),
+            )
+        except BaseException:
+            aborted = True
+            raise
+        finally:
+            if bar is not None:
+                bar.finish(aborted=aborted)
+
+        if args.output_dir is not None:
+            single_cell = None
+            if isinstance(result, CellStatistics) and len(args.inputs) == 1:
+                p0 = Path(args.inputs[0]).expanduser()
+                if p0.is_file() and p0.suffix.lower() != ".jsonl":
+                    from .stats import _load_bundle_entries
+
+                    loaded = _load_bundle_entries(p0)
+                    if len(loaded) == 1:
+                        single_cell = loaded[0][3]
+            include_pc = bool(args.per_cell) or (
+                isinstance(result, BatchStatistics) and result.num_cells <= 200
+            )
+            written = save_statistics_report(
+                result,
+                args.output_dir,
+                cell=single_cell,
+                plot_format=args.plot_format,
+                dpi=args.dpi,
+                include_per_cell_json=include_pc,
+            )
+            if not args.as_json:
+                print(format_statistics_table(result))
+                print(f"Wrote {len(written)} file(s) to {args.output_dir}")
+        elif not args.as_json:
+            print(format_statistics_table(result))
+
+        if args.as_json:
+            if isinstance(result, CellStatistics):
+                payload = result.to_dict(include_arrays=True)
+            else:
+                payload = result.to_dict(
+                    include_arrays=True, include_per_cell=bool(args.per_cell)
+                )
+            print(json.dumps(payload, indent=2))
     elif args.command == "export":
         from .batch import (
             _inspect_batch_image_header,

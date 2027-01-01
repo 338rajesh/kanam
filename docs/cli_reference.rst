@@ -16,7 +16,7 @@ Synopsis
                   [--profile] [--profile-output PROFILE_OUTPUT]
                   [--profile-lines PROFILE_LINES]
                   [--profile-sort {cumulative,time,calls}]
-                  [--custom-shapes [CUSTOM_SHAPES ...]]
+                  [--custom-shapes [CUSTOM_SHAPES ...]] [--stats]
                   config_file
 
    kanam export [-h] [-o OUTPUT_DIR] [-f {png,jpg,jpeg,webp,npy,npz}]
@@ -29,6 +29,16 @@ Synopsis
                 [--compress-level COMPRESS_LEVEL]
                 [--quality QUALITY] [--overwrite]
                 input_file
+
+   kanam stats [-h] [-o OUTPUT_DIR]
+               [--metrics {all,voronoi,nnd,orientation,ripley,rdf} ...]
+               [--periodic | --no-periodic] [--r-max R_MAX] [--n-bins N_BINS]
+               [--reference-radius REFERENCE_RADIUS] [--per-cell]
+               [--plot-format {png,pdf,none}] [--dpi DPI]
+               [--range RANGE | --indices INDICES]
+               [--custom-shapes [CUSTOM_SHAPES ...]]
+               [--workers WORKERS] [--progress] [--json]
+               inputs [inputs ...]
 
 Command: ``generate``
 =====================
@@ -78,6 +88,10 @@ Options and Flags
     .. code-block:: bash
 
        kanam generate config.yaml --custom-shapes my_shapes.py extra_shapes.py
+
+``--stats``
+    Compute statistical validation metrics after generation and save ``stats.json``,
+    CSV summaries, and ``stats_summary.png`` into ``<output_dir>/stats/``.
 
 ``--profile``
     Enable execution profiling using Python's deterministic ``cProfile`` engine. Captures function call frequencies, per-call execution times, and cumulative durations. On completion, prints a formatted bottleneck report table to stdout.
@@ -136,6 +150,24 @@ Examples:
 
    kanam export path/to/batch.npz -o ./imgs --format png --range 0:100 --workers 4
    kanam export path/to/batch.jsonl -o ./batch_512.npz -f npz --size 512 512 --color-mode binary --workers 4 --progress
+
+Command: ``stats`` (alias: ``metrics``)
+========================================
+
+Evaluates statistical spatial validation metrics (Voronoi area/volume CV, nearest-neighbour distance PDFs, nearest-neighbour orientation CDF vs. CSR, Ripley's $K(r)/L(r)$, and radial distribution function $G(r)$) for a single RVE or an ensemble of RVEs.
+
+Examples:
+
+.. code-block:: bash
+
+   # Analyze a single saved cell and print JSON metrics
+   kanam stats output/final_0.json --json
+
+   # Analyze a bundled batch.jsonl in parallel and export plots + CSV summaries
+   kanam stats output/batch.jsonl -o output/stats --workers 4 --progress --per-cell
+
+   # Analyze a subset of cells from an output directory
+   kanam stats output/ --range 0:20 -o output/stats --plot-format pdf
 
 Output Directory Structure
 ==========================

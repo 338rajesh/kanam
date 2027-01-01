@@ -92,20 +92,32 @@ from .plotter import CellPlotter, CellPlotter3D
 from .profiler import Profiler, profile_function
 from .registry import ShapeRegistry, register_shape
 from .shapes_3d import Bounds3DCuboid, Shape3D, Sphere
+from .stats import (
+    BatchStatistics,
+    CellStatistics,
+    compute_batch_statistics,
+    compute_cell_statistics,
+    plot_batch_statistics,
+    plot_cell_statistics,
+)
 
 __all__ = [
+    "BatchStatistics",
     "Bounds3DCuboid",
     "Cell",
     "CellDomain2D",
     "CellDomain3D",
     "CellPlotter",
     "CellPlotter3D",
+    "CellStatistics",
     "CellSummary",
     "KanamConfig",
     "Profiler",
     "Shape3D",
     "ShapeRegistry",
     "Sphere",
+    "compute_batch_statistics",
+    "compute_cell_statistics",
     "count_jsonl_records",
     "export_batch_images",
     "generate_batch",
@@ -117,6 +129,8 @@ __all__ = [
     "load_batch_cells",
     "load_batch_images",
     "load_batch_jsonl",
+    "plot_batch_statistics",
+    "plot_cell_statistics",
     "profile_function",
     "register_shape",
     "render_batch_jsonl",

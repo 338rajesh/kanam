@@ -776,3 +776,333 @@ def test_ui_batch_export_tab_inspect_preview_and_run(tmp_path):
 
 
 
+def test_ui_statistics_metrics_tabs_single_and_combined():
+    import json
+
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from kanam.ui.app import create_app
+
+    server = get_server(name="test_ui_stats_tabs", client_type="vue3")
+    app = create_app(server=server)
+    html_str = app.ui.html
+    assert "html-error" not in html_str
+    assert "studio_subtab" in html_str
+    assert "inspector_subtab" in html_str
+    assert "Voronoi Spatial Homogeneity" in html_str
+    assert "Radial Distribution Function G(r)" in html_str
+
+    # 1) Generate Studio: 2-cell multiphase preset -> Selected Cell & Combined metrics
+    app.load_preset("periodic_multiphase", go_to_studio=True)
+    asyncio.run(app.run_optimisation())
+    assert app.state.studio_cell_count == 2
+
+    # Switch to Metrics tab (adjacent to Cell View)
+    app.state.studio_subtab = "metrics"
+    app.refresh_studio_statistics()
+    assert app.state.studio_stats_error == ""
+    assert app.state.studio_stats_summary["scope"] == "cell"
+    assert app.state.studio_stats_summary["dimension"] == 2
+    assert set(app.state.studio_stats_plots.keys()) == {
+        "voronoi",
+        "nnd",
+        "orientation",
+        "ripley",
+        "rdf",
+    }
+    assert all(
+        url.startswith("data:image/png;base64,")
+        for url in app.state.studio_stats_plots.values()
+    )
+
+    # Export single-cell stats JSON & PNG
+    single_json = json.loads(app.export_studio_stats("json").decode("utf-8"))
+    assert single_json["scope"] == "cell"
+    assert app.export_studio_stats("png").startswith(b"\x89PNG")
+
+    # Switch to Combined (2 RVEs)
+    app.state.studio_stats_scope = "combined"
+    app.refresh_studio_statistics()
+    assert app.state.studio_stats_summary["scope"] == "combined"
+    assert app.state.studio_stats_summary["num_cells"] == 2
+    assert len(app.state.studio_stats_per_cell) == 2
+
+    comb_json = json.loads(app.export_studio_stats("json").decode("utf-8"))
+    assert comb_json["scope"] == "combined"
+    assert len(comb_json["per_cell"]) == 2
+    comb_csv = app.export_studio_stats("csv").decode("utf-8")
+    assert "voronoi_cv" in comb_csv
+    assert app.export_studio_stats("pdf").startswith(b"%PDF")
+
+    # Jump to Cell 1 from Combined per-cell breakdown
+    app.select_studio_cell_from_stats(1)
+    assert app.state.selected_cell_idx == 1
+    assert app.state.studio_stats_scope == "cell"
+    assert app.state.studio_stats_summary["raw"]["index"] == 1
+
+    # 2) Cell Inspector: upload bundled batch.jsonl -> Selected Cell & Combined metrics
+    zip_bytes = app.export_studio_zip()
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        j0 = json.loads(zf.read("final_0.json").decode("utf-8"))
+        j1 = json.loads(zf.read("final_1.json").decode("utf-8"))
+        jsonl_bytes = "\n".join(
+            [
+                json.dumps({"index": 0, "seed": 5, "status": "success", "cell": j0}),
+                json.dumps({"index": 1, "seed": 6, "status": "success", "cell": j1}),
+            ]
+        ).encode("utf-8")
+
+    app._on_inspector_cell_uploaded({"name": "batch.jsonl", "content": jsonl_bytes})
+    assert app.state.inspector_cell_count == 2
+    app.state.inspector_subtab = "metrics"
+    app.refresh_inspector_statistics()
+    assert app.state.inspector_stats_error == ""
+    assert app.state.inspector_stats_summary["scope"] == "cell"
+
+    app.state.inspector_stats_scope = "combined"
+    app.refresh_inspector_statistics()
+    assert app.state.inspector_stats_summary["scope"] == "combined"
+    assert app.state.inspector_stats_summary["num_cells"] == 2
+    assert len(app.state.inspector_stats_per_cell) == 2
+    assert app.export_inspector_stats("png").startswith(b"\x89PNG")
+
+    app.select_inspector_cell_from_stats(1)
+    assert app.state.inspector_selected_cell_idx == 1
+    assert app.state.inspector_stats_scope == "cell"
+
+    # 3) 3D preset preview -> Metrics tab renders 3D Voronoi + theta/phi orientation
+    app.load_preset("periodic_spheres_3d", go_to_studio=True)
+    app.preview_initial()
+    app.state.studio_subtab = "metrics"
+    app.refresh_studio_statistics()
+    assert app.state.studio_stats_error == ""
+    assert app.state.studio_stats_summary["dimension"] == 3
+    assert app.state.studio_stats_summary["voronoi_label"] == "c_vv (Voronoi)"
+    assert app.state.studio_stats_plots["orientation"].startswith("data:image/png;base64,")
+
+
+def test_studio_preset_selection_updates_editor_and_restores_after_edits():
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from kanam.ui.app import create_app
+
+    server = get_server(name="test_preset_editor_sync", client_type="vue3")
+    app = create_app(server=server)
+    app.state.ready()
+
+    assert "@update:modelValue=" in app.ui.html
+    assert 'placeholder="Custom / Select preset..."' in app.ui.html
+    assert app.state.selected_preset == "polydisperse_circles"
+    assert app.state.yaml_text == PRESETS["polydisperse_circles"].yaml_text
+
+    # Selecting another preset via state updates editor text, custom shape & dimension
+    with app.state:
+        app.state.selected_preset = "periodic_multiphase"
+    assert app.state.yaml_text == PRESETS["periodic_multiphase"].yaml_text
+    assert app.state.config_valid is True
+    assert app.state.dimension_mode == "2D"
+
+    with app.state:
+        app.state.selected_preset = "custom_cshape"
+    assert app.state.yaml_text == PRESETS["custom_cshape"].yaml_text
+    assert app.state.custom_shape_filename == "cshape.py"
+    assert "class CShape" in app.state.custom_shape_code
+
+    with app.state:
+        app.state.selected_preset = "periodic_spheres_3d"
+    assert app.state.yaml_text == PRESETS["periodic_spheres_3d"].yaml_text
+    assert app.state.dimension_mode == "3D"
+    assert app.state.custom_shape_code == ""
+
+    # Editing YAML clears active preset so re-selecting the same preset reloads editor
+    with app.state:
+        app.state.yaml_text = PRESETS["periodic_spheres_3d"].yaml_text + "\n# edited"
+    assert app.state.selected_preset is None
+
+    app.load_preset("periodic_spheres_3d")
+    assert app.state.selected_preset == "periodic_spheres_3d"
+    assert app.state.yaml_text == PRESETS["periodic_spheres_3d"].yaml_text
+
+    # Editing only custom_shape_code on custom_cshape clears selected_preset and restores on re-select
+    app.load_preset("custom_cshape")
+    with app.state:
+        app.state.custom_shape_code = "# broken edit"
+    assert app.state.selected_preset is None
+    with app.state:
+        app.state.selected_preset = "custom_cshape"
+    assert app.state.custom_shape_code == PRESETS["custom_cshape"].custom_shape_code
+
+    # Uploading a YAML clears active preset so selecting a preset still works
+    with app.state:
+        app._on_yaml_uploaded(
+            {
+                "name": "custom.yaml",
+                "content": PRESETS["periodic_multiphase"].yaml_text.encode("utf-8"),
+            }
+        )
+    app.load_preset("polydisperse_circles")
+    assert app.state.selected_preset == "polydisperse_circles"
+    assert app.state.yaml_text == PRESETS["polydisperse_circles"].yaml_text
+    assert app.state.dimension_mode == "2D"
+
+
+def test_ui_metrics_per_figure_collapse_maximise_download_and_options():
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from kanam.stats import STAT_PLOT_KEYS
+    from kanam.ui.app import create_app
+
+    server = get_server(name="test_metrics_fig_controls", client_type="vue3")
+    app = create_app(server=server)
+
+    # All metrics panels default every figure to minimised state
+    for prefix in ("studio", "inspector", "batch"):
+        modes = app.state[f"{prefix}_stats_fig_mode"]
+        assert set(modes.keys()) == set(STAT_PLOT_KEYS)
+        assert all(v == "minimised" for v in modes.values())
+
+    html_str = app.ui.html
+    assert "Maximise All" in html_str
+    assert "Minimise All" in html_str
+    assert "Expand All" not in html_str
+    assert "Figure Options" in html_str
+    assert "Download SVG" in html_str
+
+    app.load_preset("periodic_multiphase", go_to_studio=True)
+    app.preview_initial()
+    app.state.studio_subtab = "metrics"
+    app.refresh_studio_statistics()
+
+    # Still minimised by default even after computing stats
+    assert app.state.studio_stats_fig_mode["voronoi"] == "minimised"
+
+    # Toggle minimised <-> maximised in place
+    app.toggle_stats_figure("studio", "voronoi", "maximise")
+    assert app.state.studio_stats_fig_mode["voronoi"] == "maximised"
+    app.toggle_stats_figure("studio", "voronoi", "maximise")
+    assert app.state.studio_stats_fig_mode["voronoi"] == "minimised"
+
+    # Maximise All / Minimise All
+    app.set_all_stats_figures_mode("studio", "maximised")
+    assert all(v == "maximised" for v in app.state.studio_stats_fig_mode.values())
+    app.set_all_stats_figures_mode("studio", "minimised")
+    assert all(v == "minimised" for v in app.state.studio_stats_fig_mode.values())
+
+    # Changing a per-figure option re-renders that figure and auto-maximises it from minimised
+    old_nnd_url = app.state.studio_stats_plots["nnd"]
+    app.update_stats_figure_option("studio", "nnd", "show_nnd2", False)
+    assert app.state.studio_stats_fig_opts["nnd"]["show_nnd2"] is False
+    assert app.state.studio_stats_fig_mode["nnd"] == "maximised"
+    assert app.state.studio_stats_plots["nnd"] != old_nnd_url
+
+    app.update_stats_figure_option("studio", "voronoi", "show_particles", False)
+    assert app.state.studio_stats_fig_opts["voronoi"]["show_particles"] is False
+    app.update_stats_figure_option("studio", "rdf", "dpi", 200)
+    assert app.state.studio_stats_fig_opts["rdf"]["dpi"] == 200
+
+    # Per-figure downloads in PNG, PDF, and SVG
+    assert app.export_studio_stat_figure("voronoi", "png").startswith(b"\x89PNG")
+    assert app.export_studio_stat_figure("nnd", "pdf").startswith(b"%PDF")
+    svg_bytes = app.export_studio_stat_figure("rdf", "svg")
+    assert b"<svg" in svg_bytes
+
+
+def test_ui_batch_statistics_jsonl_and_inspector_local_path(tmp_path):
+    import json
+    import yaml
+
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from kanam.ui.app import create_app
+
+    # Write a 3-cell JSONL batch to disk
+    cfg_raw = yaml.safe_load(PRESETS["periodic_multiphase"].yaml_text)
+    cfg_raw["num_cells"] = 3
+    cfg_raw["solver"]["optimiser"]["iter_max"] = 40
+    records = run_generation_in_memory(yaml.safe_dump(cfg_raw))
+    jsonl_path = tmp_path / "batch_cells.jsonl"
+    jsonl_path.write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "index": r.index,
+                    "seed": r.seed,
+                    "status": r.optimisation_result.status,
+                    "cell": r.final_cell.to_dict(),
+                }
+            )
+            for r in records
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    server = get_server(name="test_batch_jsonl_ui", client_type="vue3")
+    app = create_app(server=server)
+    assert "Batch Statistics (.jsonl)" in app.ui.html
+    assert "Or Load Local File Path" in app.ui.html
+
+    # 1) Select JSONL via Batch tab and evaluate all 3 cells
+    app.state.export_input_path = str(jsonl_path)
+    app.inspect_export_file()
+    assert app.state.export_input_kind == "jsonl"
+
+    asyncio.run(app.evaluate_batch_statistics())
+    assert app.state.batch_stats_error == ""
+    assert app.state.has_batch_stats is True
+    assert app.state.export_subtab == "stats"
+    assert app.state.batch_cell_count == 3
+    assert app.state.batch_stats_summary["scope"] == "combined"
+    assert len(app.state.batch_stats_per_cell) == 3
+    assert all(v == "minimised" for v in app.state.batch_stats_fig_mode.values())
+
+    # Export combined and individual figure reports from Batch Statistics
+    b_json = json.loads(app.export_batch_stats("json").decode("utf-8"))
+    assert b_json["num_cells"] == 3
+    b_csv = app.export_batch_stats("csv").decode("utf-8")
+    assert b_csv.startswith("index,seed,") and "voronoi_cv" in b_csv
+    assert app.export_batch_stat_figure("ripley", "svg").lstrip().startswith(b"<?xml") or b"<svg" in app.export_batch_stat_figure("ripley", "svg")
+
+    # Save report folder to disk
+    rep_dir = tmp_path / "saved_stats_report"
+    app.state.batch_stats_report_dir = str(rep_dir)
+    app.save_batch_statistics_report()
+    assert app.state.batch_stats_error == ""
+    assert (rep_dir / "stats.json").is_file()
+    assert (rep_dir / "per_cell_metrics.csv").is_file()
+    assert (rep_dir / "combined_summary.csv").is_file()
+    assert (rep_dir / "stats_summary.png").is_file()
+
+    # Range subset evaluation on JSONL (first 2 cells)
+    app.state.export_selection_mode = "range"
+    app.state.export_selection_value = "0:2"
+    asyncio.run(app.evaluate_batch_statistics())
+    assert app.state.batch_cell_count == 2
+    assert len(app.state.batch_stats_per_cell) == 2
+
+    # 2) Jump from Batch Statistics row into Cell Inspector, and test local file browser loader
+    app.select_batch_cell_from_stats(1)
+    assert app.state.active_page == "inspector"
+    assert app.state.inspector_selected_cell_idx == 1
+    assert app.state.inspector_cell_count == 3
+
+    server2 = get_server(name="test_inspector_local_path", client_type="vue3")
+    app2 = create_app(server=server2)
+    app2.open_file_browser("inspector")
+    assert app2.state.fb_open is True
+    app2.state.fb_current_dir = str(tmp_path)
+    app2.fb_navigate_to_current()
+    assert any(e["name"] == "batch_cells.jsonl" for e in app2.state.fb_entries)
+    app2.fb_select_entry(str(jsonl_path), False)
+    assert app2.state.fb_open is False
+    assert app2.state.has_inspector_cell is True
+    assert app2.state.inspector_cell_count == 3
+    assert app2.state.inspector_file_path == str(jsonl_path)

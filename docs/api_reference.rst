@@ -31,6 +31,8 @@ Modules Overview
      - 2D/3D overlap potential formulation, broad-phase $k$-d tree accelerated search, and 5-DOF / 6-DOF analytic gradients.
    * - :doc:`api/plotter`
      - 2D Matplotlib and 3D PyVista rendering engines (including 2D-to-3D extrusion and VTK/VTU/STL mesh export).
+   * - :doc:`api/stats`
+     - Single-cell and combined multi-RVE statistical validation metrics (Voronoi CV, NND, orientation CDF, Ripley's $K/L$, RDF $G(r)$).
    * - :doc:`api/registry`
      - Dynamic custom shape registry and loader for 2D and 3D shapes.
    * - :doc:`api/profiler`
@@ -55,6 +57,7 @@ Modules Overview
    api/optim
    api/overlap_optim
    api/plotter
+   api/stats
    api/registry
    api/profiler
    api/utils
