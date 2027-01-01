@@ -188,7 +188,7 @@ class KanamApp(TrameApp):
                     {"title": p.title, "value": p.id} for p in PRESETS.values()
                 ],
                 "studio_config_mode": "form",
-                "studio_config_panels": [1, 2],
+                "studio_config_tab": "shapes",
                 "cfg_form": default_form,
                 "cfg_total_vf": round(
                     sum(

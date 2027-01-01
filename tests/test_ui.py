@@ -1166,9 +1166,10 @@ def test_studio_widget_builder_and_yaml_sync():
     html_str = app.ui.html
     assert "html-error" not in html_str
     assert app.state.studio_config_mode == "form"
-    assert "Widgets" in html_str
-    assert "Metadata &amp; Execution" in html_str or "Metadata & Execution" in html_str
-    assert "Inclusion Shapes" in html_str
+    assert app.state.studio_config_tab == "shapes"
+    assert "studio_config_mode === 'form' ? 'YAML' : 'Widgets'" in html_str
+    for tab_label in ("Meta", "Domain", "Shapes", "Packing", "Solver", "Export"):
+        assert tab_label in html_str
     assert "Add Phase" in html_str
     assert "Volume Fraction" in html_str
 
