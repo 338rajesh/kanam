@@ -46,6 +46,8 @@ ui = [
 dev = [
     "ipykernel~=7.3",
     "ipython~=9.17",
+    "kanam",
+    "npeek>=1.0.0",
     "pytest~=9.1",
     "pytest-cov>=6.0",
     "snakeviz>=2.2.2",
@@ -65,3 +67,6 @@ kanam-ui = "kanam.ui:main"
 [tool.setuptools.packages.find]
 include = ["kanam*"]
 exclude = ["scratch*", ".venv*", ".git*", "__pycache__", "build*", "dist*"]
+
+[tool.uv.sources]
+kanam = { workspace = true }

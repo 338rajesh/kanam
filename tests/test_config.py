@@ -149,8 +149,7 @@ def test_export_config(tmp_path):
     out = tmp_path / "exp"
     valid = {
         "output_dir": str(out),
-        "as_array": True,
-        "formats": ["png", "yaml", "npz"],
+        "formats": ["PNG", "yaml", "npy", "npz", "jsonl"],
         "background": 0,
         "facecolor": 255,
         "image_dimensions": [256, 256],
@@ -158,8 +157,20 @@ def test_export_config(tmp_path):
     }
     exp = ExportConfig.from_dict(valid)
     assert exp.output_dir == out
-    assert exp.as_array is True
-    assert "png" in exp.formats
+    assert not out.exists()  # output_dir must be created lazily
+    assert exp.bundle is False
+    assert exp.save_initial is False
+    assert exp.save_convergence_plot is False
+    assert exp.color_mode == "rgb"
+    assert exp.formats == ("png", "yaml", "npy", "npz", "jsonl")
+
+    # Explicit color_mode normalized to lowercase
+    exp_bin = ExportConfig.from_dict({**valid, "color_mode": "BINARY"})
+    assert exp_bin.color_mode == "binary"
+
+    # Invalid color_mode rejected
+    with pytest.raises(ValueError, match="color_mode"):
+        ExportConfig.from_dict({**valid, "color_mode": "cmyk"})
 
     # Invalid export format
     with pytest.raises(ValueError):
@@ -167,6 +178,15 @@ def test_export_config(tmp_path):
             {
                 **valid,
                 "formats": ["unsupported_format_xyz"],
+            }
+        )
+
+    # Removed legacy key rejected
+    with pytest.raises(Exception):
+        ExportConfig.from_dict(
+            {
+                **valid,
+                "as_array": True,
             }
         )
 
@@ -192,6 +212,7 @@ def test_export_config(tmp_path):
 def test_kanam_config_complete(tmp_path):
     cfg_dict = {
         "num_cells": 2,
+        "num_workers": 2,
         "metadata": {"title": "full", "rng_seed": 1, "log_level": "debug"},
         "domain": {
             "shape": "rectangle",
@@ -218,7 +239,6 @@ def test_kanam_config_complete(tmp_path):
         "solver": {"init_method": "uniform", "optimiser": {"name": "nmspg"}},
         "export": {
             "output_dir": str(tmp_path),
-            "as_array": False,
             "formats": ["json"],
             "background": 0,
             "facecolor": 255,
@@ -228,6 +248,7 @@ def test_kanam_config_complete(tmp_path):
     }
     cfg = KanamConfig.from_(cfg_dict)
     assert cfg.num_cells == 2
+    assert cfg.num_workers == 2
     assert len(cfg.shapes) == 2
 
     # Cumulative VF > 1.0

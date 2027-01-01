@@ -14,7 +14,7 @@ import base64
 import io
 import tempfile
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,10 +48,12 @@ MIME_TYPES: dict[str, str] = {
     "jpeg": "image/jpeg",
     "pdf": "application/pdf",
     "json": "application/json",
+    "jsonl": "application/x-ndjson",
     "yaml": "text/yaml",
     "yml": "text/yaml",
     "pkl": "application/octet-stream",
     "pickle": "application/octet-stream",
+    "npy": "application/octet-stream",
     "npz": "application/octet-stream",
     "vtk": "application/octet-stream",
     "vtu": "application/octet-stream",
@@ -115,7 +117,7 @@ def _load_yaml_and_config(
         raise ValueError("Configuration root must be a YAML mapping/dictionary.")
 
     # Shallow-copy export section and direct output_dir into temp_dir during
-    # in-memory validation/runs so ExportConfig(mkdir=True) does not pollute cwd.
+    # in-memory validation/runs.
     safe_raw = dict(raw)
     if isinstance(safe_raw.get("export"), dict):
         safe_export = dict(safe_raw["export"])
@@ -187,17 +189,25 @@ def validate_yaml_text(
         "title": cfg.metadata.title,
         "dimension": dim,
         "num_cells": cfg.num_cells,
+        "num_workers": cfg.num_workers,
         "num_phases": len(cfg.shapes),
         "phase_names": [s.name for s in cfg.shapes],
         "total_vf": round(total_vf, 4),
         "periodicity": cfg.packing.periodicity,
         "init_method": cfg.solver.init_method,
         "domain_str": domain_str,
+        "bundle": cfg.export.bundle,
+        "save_initial": cfg.export.save_initial,
+        "save_convergence_plot": cfg.export.save_convergence_plot,
+        "color_mode": cfg.export.color_mode,
+        "formats": list(cfg.export.formats),
     }
     pbc_tag = "Periodic" if cfg.packing.periodicity else "Non-periodic"
+    bundle_tag = ", bundled" if cfg.export.bundle else ""
+    worker_tag = f", workers={cfg.num_workers}" if cfg.num_workers != 1 else ""
     msg = (
         f"Valid {dim}D config: {cfg.num_cells} cell(s), {len(cfg.shapes)} phase(s), "
-        f"target VF={total_vf:.2f}, {pbc_tag}"
+        f"target VF={total_vf:.2f}, {pbc_tag}{worker_tag}{bundle_tag}"
     )
     return ValidationResult(valid=True, message=msg, summary=summary)
 
@@ -748,6 +758,7 @@ def export_cell_bytes(
     slice_axis: str | None = None,
     slice_position: float = 0.5,
     slice_mode: str = "cutaway",
+    color_mode: str = "rgb",
 ) -> tuple[bytes, str]:
     """
     Serialize or render a Cell into downloadable bytes and a MIME type.
@@ -792,17 +803,17 @@ def export_cell_bytes(
 
     with tempfile.TemporaryDirectory() as tmp:
         out_path = Path(tmp) / f"cell.{fmt_l}"
-        if fmt_l in ("png", "jpg", "jpeg", "pdf"):
+        if fmt_l in ("png", "jpg", "jpeg", "pdf", "npy", "npz"):
             if cell.dimension == 2 and extrude_thickness is not None:
                 x_min, x_max = cell.domain.x_bounds
                 y_min, y_max = cell.domain.y_bounds
                 bounds_3d = Bounds3DCuboid(
                     x_min, y_min, 0.0, x_max, y_max, float(extrude_thickness)
                 )
-                CellPlotter3D(**p_kwargs).plot(
+                img = CellPlotter3D(**p_kwargs).plot(
                     list(cell.shapes),
                     bounds=bounds_3d,
-                    path=out_path,
+                    path=None if fmt_l in ("npy", "npz") else out_path,
                     extrude_thickness=float(extrude_thickness),
                     show_matrix=show_matrix,
                     matrix_opacity=matrix_opacity,
@@ -812,10 +823,10 @@ def export_cell_bytes(
                     slice_mode=slice_mode,
                 )
             elif cell.dimension == 3:
-                CellPlotter3D(**p_kwargs).plot(
+                img = CellPlotter3D(**p_kwargs).plot(
                     list(cell.shapes),
                     bounds=cell.domain.domain,
-                    path=out_path,
+                    path=None if fmt_l in ("npy", "npz") else out_path,
                     show_matrix=show_matrix,
                     matrix_opacity=matrix_opacity,
                     clip_to_bounds=clip_to_bounds,
@@ -824,7 +835,25 @@ def export_cell_bytes(
                     slice_mode=slice_mode,
                 )
             else:
-                cell.plot(f_path=out_path, **p_kwargs)
+                img = cell.plot(
+                    f_path=None if fmt_l in ("npy", "npz") else out_path,
+                    **p_kwargs,
+                )
+            if fmt_l in ("npy", "npz"):
+                from ..plotter import save_rendered_image
+
+                save_rendered_image(
+                    img,
+                    out_path,
+                    dpi=int(p_kwargs.get("dpi", 100)),
+                    color_mode=color_mode,
+                    background=int(p_kwargs.get("background", 0))
+                    if isinstance(p_kwargs.get("background", 0), int)
+                    else 0,
+                    foreground=int(p_kwargs.get("foreground", 255))
+                    if isinstance(p_kwargs.get("foreground", 255), int)
+                    else 255,
+                )
         elif fmt_l in ("vtk", "vtu", "stl"):
             CellPlotter3D().save_mesh(
                 cell,
@@ -846,67 +875,180 @@ def export_batch_zip_bytes(
     yaml_text: str,
     formats: list[str] | None = None,
     *,
+    bundle: bool = False,
+    save_initial: bool = False,
+    save_convergence_plot: bool = True,
+    color_mode: str = "rgb",
     plot_kwargs: dict[str, Any] | None = None,
 ) -> bytes:
     """
-    Package all generated cells, convergence plots, and YAML config into a ZIP archive.
+    Package generated cells, optional initial states, optional convergence plots,
+    and YAML config into a ZIP archive.
 
-    Parameters
-    ----------
-    records : list of CellGenerationRecord
-        Completed cell generation records.
-    yaml_text : str
-        Source YAML configuration text.
-    formats : list of str, optional
-        Per-cell export formats to include (default: ``['png', 'json']``).
-    plot_kwargs : dict, optional
-        Plotting keyword arguments forwarded to :meth:`Cell.plot`.
-
-    Returns
-    -------
-    bytes
-        ZIP archive bytes.
+    When ``bundle=True``, writes ``batch.npy`` (``(N, C, H, W)`` ``uint8``),
+    ``batch.npz`` (compressed ``images`` archive), ``batch.jsonl`` (minimal
+    line-delimited records), ``batch.json``, ``batch.yaml``, or ``batch.pkl``
+    matching the CLI batch output schema.
     """
-    export_fmts = formats or ["png", "json"]
+    import json
+    import pickle
+
+    from ..plotter import convert_image_mode
+
+    export_fmts = [f.lower().lstrip(".") for f in (formats or ["png", "json"])]
+    p_kwargs = dict(
+        plot_kwargs
+        or {"size": (512, 512), "background": 0, "foreground": 255, "dpi": 100}
+    )
+    bg_val = (
+        int(p_kwargs.get("background", 0))
+        if isinstance(p_kwargs.get("background", 0), int)
+        else 0
+    )
+    fg_val = (
+        int(p_kwargs.get("foreground", 255))
+        if isinstance(p_kwargs.get("foreground", 255), int)
+        else 255
+    )
+    bundle_data_fmts = {"json", "jsonl", "pkl", "pickle", "yaml", "yml"}
+    img_fmts = {"png", "jpg", "jpeg", "pdf", "npy", "npz"}
+
+    def _write_cell_group(
+        zf: zipfile.ZipFile,
+        items: list[tuple[int, int, str, Cell]],
+        *,
+        prefix: str,
+        file_stem: str,
+    ) -> None:
+        if not items:
+            return
+        want_bundle_img = bundle and any(f in ("npy", "npz") for f in export_fmts)
+        want_bundle_data = bundle and any(f in bundle_data_fmts for f in export_fmts)
+        stacked_imgs: list[np.ndarray] = []
+        bundle_entries: list[dict[str, Any]] = []
+
+        for idx, seed, status, cell in items:
+            if want_bundle_img:
+                rendered = cell.plot(f_path=None, **p_kwargs)
+                stacked_imgs.append(
+                    convert_image_mode(
+                        rendered,
+                        color_mode,
+                        background=bg_val,
+                        foreground=fg_val,
+                    )
+                )
+            for fmt in export_fmts:
+                if bundle and (fmt in ("npy", "npz") or fmt in bundle_data_fmts):
+                    continue
+                if fmt in img_fmts:
+                    data, _ = export_cell_bytes(
+                        cell,
+                        fmt,
+                        plot_kwargs=p_kwargs,
+                        color_mode=color_mode,
+                    )
+                else:
+                    data, _ = export_cell_bytes(
+                        cell,
+                        fmt,
+                        plot_kwargs=p_kwargs,
+                        color_mode=color_mode,
+                    )
+                zf.writestr(f"{file_stem}_{idx}.{fmt}", data)
+            if want_bundle_data:
+                bundle_entries.append(
+                    {
+                        "index": idx,
+                        "seed": seed,
+                        "status": status,
+                        "cell": cell.to_dict(),
+                    }
+                )
+
+        if want_bundle_img and stacked_imgs:
+            arr = np.stack(stacked_imgs, axis=0)
+            if "npy" in export_fmts:
+                npy_buf = io.BytesIO()
+                np.save(npy_buf, arr)
+                zf.writestr(f"{prefix}.npy", npy_buf.getvalue())
+            if "npz" in export_fmts:
+                npz_buf = io.BytesIO()
+                np.savez_compressed(npz_buf, images=arr)
+                zf.writestr(f"{prefix}.npz", npz_buf.getvalue())
+
+        if want_bundle_data and bundle_entries:
+            if "jsonl" in export_fmts:
+                lines = [
+                    json.dumps(entry, separators=(",", ":"))
+                    for entry in bundle_entries
+                ]
+                zf.writestr(f"{prefix}.jsonl", "\n".join(lines) + "\n")
+            if any(f in ("json", "yaml", "yml", "pkl", "pickle") for f in export_fmts):
+                payload = {
+                    "dimension": items[0][3].dimension,
+                    "num_cells": len(bundle_entries),
+                    "cells": bundle_entries,
+                }
+                if "json" in export_fmts:
+                    zf.writestr(
+                        f"{prefix}.json",
+                        json.dumps(payload, separators=(",", ":")),
+                    )
+                if "yaml" in export_fmts or "yml" in export_fmts:
+                    ext = "yaml" if "yaml" in export_fmts else "yml"
+                    zf.writestr(
+                        f"{prefix}.{ext}",
+                        yaml.safe_dump(payload, sort_keys=False),
+                    )
+                if "pkl" in export_fmts or "pickle" in export_fmts:
+                    ext = "pkl" if "pkl" in export_fmts else "pickle"
+                    zf.writestr(f"{prefix}.{ext}", pickle.dumps(payload))
+
+    final_items = [
+        (rec.index, rec.seed, rec.optimisation_result.status, rec.final_cell)
+        for rec in records
+    ]
+    init_items = [
+        (rec.index, rec.seed, "initial", rec.initial_cell)
+        for rec in records
+        if rec.initial_cell is not None
+    ]
+
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("config.yaml", yaml_text)
-        for rec in records:
-            for fmt in export_fmts:
-                data, _ = export_cell_bytes(
-                    rec.final_cell, fmt, plot_kwargs=plot_kwargs
-                )
-                zf.writestr(f"final_{rec.index}.{fmt.lower()}", data)
-            conv_bytes = render_convergence_png_bytes(rec.optimisation_result)
-            zf.writestr(f"fg_variation_{rec.index}.png", conv_bytes)
+        _write_cell_group(zf, final_items, prefix="batch", file_stem="final")
+        if save_initial and init_items:
+            _write_cell_group(
+                zf, init_items, prefix="initial_batch", file_stem="initial"
+            )
+        if save_convergence_plot:
+            for rec in records:
+                conv_bytes = render_convergence_png_bytes(rec.optimisation_result)
+                zf.writestr(f"fg_variation_{rec.index}.png", conv_bytes)
     return buf.getvalue()
 
 
-def load_cell_from_bytes(
+def load_cells_from_bytes(
     filename: str,
     content: bytes,
     custom_shape_filename: str | None = None,
     custom_shape_code: str | None = None,
-) -> Cell:
+) -> list[dict[str, Any]]:
     """
-    Deserialize a saved Cell from uploaded file bytes.
+    Deserialize one or more saved ``Cell`` instances from uploaded file bytes.
 
-    Parameters
-    ----------
-    filename : str
-        Original filename (determines parser via extension).
-    content : bytes
-        Raw uploaded file bytes.
-    custom_shape_filename : str or None, optional
-        Optional custom shape Python filename.
-    custom_shape_code : str or None, optional
-        Optional custom shape Python source to register before loading.
+    Supports single-cell ``.json``, ``.yaml``, ``.yml``, ``.pkl``, ``.pickle``
+    files as well as multi-cell ``batch.jsonl`` files.
 
     Returns
     -------
-    Cell
-        Reconstructed unit cell instance.
+    list of dict
+        Each entry contains ``{"index", "seed", "status", "cell"}``.
     """
+    from ..batch import iter_batch_jsonl
+
     ext = Path(filename).suffix.lower() or ".json"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -917,4 +1059,235 @@ def load_cell_from_bytes(
         )
         file_path = tmp_dir / f"uploaded{ext}"
         file_path.write_bytes(content)
-        return Cell.load(file_path)
+        if ext == ".jsonl":
+            entries: list[dict[str, Any]] = []
+            for pos, rec in enumerate(iter_batch_jsonl(file_path)):
+                if isinstance(rec, dict) and "cell" in rec and "domain" not in rec:
+                    entries.append(
+                        {
+                            "index": int(rec.get("index", pos)),
+                            "seed": rec.get("seed"),
+                            "status": rec.get("status"),
+                            "cell": Cell.from_dict(rec["cell"]),
+                        }
+                    )
+                else:
+                    entries.append(
+                        {
+                            "index": pos,
+                            "seed": None,
+                            "status": None,
+                            "cell": Cell.from_dict(rec),
+                        }
+                    )
+            if not entries:
+                raise ValueError(f"JSONL file '{filename}' is empty.")
+            return entries
+        return [
+            {
+                "index": 0,
+                "seed": None,
+                "status": None,
+                "cell": Cell.load(file_path),
+            }
+        ]
+
+
+def load_cell_from_bytes(
+    filename: str,
+    content: bytes,
+    custom_shape_filename: str | None = None,
+    custom_shape_code: str | None = None,
+) -> Cell:
+    """
+    Deserialize a saved Cell from uploaded file bytes.
+    """
+    return load_cells_from_bytes(
+        filename,
+        content,
+        custom_shape_filename=custom_shape_filename,
+        custom_shape_code=custom_shape_code,
+    )[0]["cell"]
+
+
+def inspect_export_source(
+    input_path: str | Path, *, key: str = "images"
+) -> dict[str, Any]:
+    """
+    Inspect a local ``.npz``, ``.npy``, or ``.jsonl`` file without loading image data.
+    """
+    from ..batch import _inspect_batch_image_header, count_jsonl_records
+
+    path = Path(str(input_path).strip()).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"File not found: {path}")
+    ext = path.suffix.lower()
+    if ext == ".jsonl":
+        count = count_jsonl_records(path)
+        return {
+            "kind": "jsonl",
+            "count": count,
+            "shape": None,
+            "message": f"JSONL batch: {count} cell record(s) (vector geometry — can re-render to any size/mode).",
+        }
+    if ext in (".npz", ".npy"):
+        n, c, h, w = _inspect_batch_image_header(path, key=key)
+        mode_hint = "rgb" if c == 3 else "grayscale/binary"
+        return {
+            "kind": ext.lstrip("."),
+            "count": n,
+            "shape": (n, c, h, w),
+            "message": f"{ext.upper().lstrip('.')} image archive: shape=({n}, {c}, {h}, {w}), uint8 ({mode_hint}).",
+        }
+    raise ValueError(
+        f"Unsupported input format '{ext}'. Expected '.npz', '.npy', or '.jsonl'."
+    )
+
+
+def build_export_cli_command(
+    *,
+    input_path: str,
+    output_path: str = "",
+    fmt: str = "png",
+    prefix: str = "",
+    key: str = "images",
+    selection_mode: str = "all",
+    selection_value: str = "",
+    size_w: int = 512,
+    size_h: int = 512,
+    color_mode: str = "rgb",
+    background: int = 0,
+    facecolor: int = 255,
+    dpi: int = 100,
+    custom_shapes_path: str = "",
+    workers: int = 1,
+    compress_level: int = 3,
+    quality: int = 95,
+    overwrite: bool = False,
+    progress: bool = True,
+) -> str:
+    """Build the shell-quoted ``kanam export ...`` command matching the UI options."""
+    import shlex
+
+    in_str = input_path.strip() or "path/to/batch.npz"
+    is_jsonl = Path(in_str).suffix.lower() == ".jsonl"
+    parts = ["kanam", "export", shlex.quote(in_str)]
+
+    if output_path.strip():
+        parts.extend(["-o", shlex.quote(output_path.strip())])
+    parts.extend(["-f", fmt])
+
+    if prefix.strip():
+        parts.extend(["--prefix", shlex.quote(prefix.strip())])
+    if not is_jsonl and Path(in_str).suffix.lower() == ".npz" and key.strip() and key.strip() != "images":
+        parts.extend(["--key", shlex.quote(key.strip())])
+
+    if is_jsonl:
+        parts.extend(["--size", str(int(size_w)), str(int(size_h))])
+        if color_mode != "rgb":
+            parts.extend(["--color-mode", color_mode])
+        if int(background) != 0:
+            parts.extend(["--background", str(int(background))])
+        if int(facecolor) != 255:
+            parts.extend(["--facecolor", str(int(facecolor))])
+        if int(dpi) != 100:
+            parts.extend(["--dpi", str(int(dpi))])
+        if custom_shapes_path.strip():
+            parts.extend(["--custom-shapes", shlex.quote(custom_shapes_path.strip())])
+
+    if selection_mode == "range" and selection_value.strip():
+        parts.extend(["--range", shlex.quote(selection_value.strip())])
+    elif selection_mode == "indices" and selection_value.strip():
+        parts.extend(["--indices", shlex.quote(selection_value.strip())])
+
+    if int(workers) != 1:
+        parts.extend(["--workers", str(int(workers))])
+    if is_jsonl and progress:
+        parts.append("--progress")
+    if fmt == "png" and int(compress_level) != 3:
+        parts.extend(["--compress-level", str(int(compress_level))])
+    if fmt in ("jpg", "jpeg", "webp") and int(quality) != 95:
+        parts.extend(["--quality", str(int(quality))])
+    if overwrite:
+        parts.append("--overwrite")
+
+    return " ".join(parts)
+
+
+def _format_file_size(num_bytes: int) -> str:
+    """Format a byte count into a short human-readable string."""
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024.0 or unit == "TB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{size:.1f} TB"
+
+
+def list_dir_entries(
+    directory: str | Path | None = None,
+    *,
+    extensions: Sequence[str] | None = None,
+    dirs_only: bool = False,
+) -> dict[str, Any]:
+    """
+    List subdirectories and optionally extension-filtered files for the in-app
+    file browser dialog (works everywhere without tkinter/zenity).
+    """
+    target = (
+        Path(str(directory)).expanduser()
+        if directory and str(directory).strip()
+        else Path.cwd()
+    )
+    if target.is_file():
+        target = target.parent
+    resolved = target.resolve()
+    if not resolved.is_dir():
+        raise NotADirectoryError(f"Directory not found: {resolved}")
+
+    ext_set = (
+        {e.lower() if e.startswith(".") else f".{e.lower()}" for e in extensions}
+        if extensions
+        else None
+    )
+    dirs: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+    for entry in resolved.iterdir():
+        try:
+            is_dir = entry.is_dir()
+        except OSError:
+            continue
+        if is_dir:
+            dirs.append(
+                {
+                    "name": entry.name,
+                    "path": str(entry),
+                    "is_dir": True,
+                    "size_str": "",
+                }
+            )
+        elif not dirs_only:
+            if ext_set is not None and entry.suffix.lower() not in ext_set:
+                continue
+            try:
+                size_str = _format_file_size(entry.stat().st_size)
+            except OSError:
+                size_str = ""
+            files.append(
+                {
+                    "name": entry.name,
+                    "path": str(entry),
+                    "is_dir": False,
+                    "size_str": size_str,
+                }
+            )
+
+    dirs.sort(key=lambda d: d["name"].lower())
+    files.sort(key=lambda f: f["name"].lower())
+    parent_dir = str(resolved.parent) if resolved.parent != resolved else None
+    return {
+        "current_dir": str(resolved),
+        "parent_dir": parent_dir,
+        "entries": dirs + files,
+    }
+

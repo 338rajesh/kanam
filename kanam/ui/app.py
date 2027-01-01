@@ -25,6 +25,7 @@ import socket
 import threading
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from trame.app import TrameApp, get_server
@@ -38,11 +39,14 @@ from ..cell import Cell
 from ..main import CellGenerationRecord
 from ..registry import ShapeRegistry
 from .backend import (
+    build_export_cli_command,
     bytes_to_data_url,
     compute_cell_metrics,
     export_batch_zip_bytes,
     export_cell_bytes,
-    load_cell_from_bytes,
+    inspect_export_source,
+    list_dir_entries,
+    load_cells_from_bytes,
     populate_3d_plotter,
     preview_initial_cells,
     render_cell_png_bytes,
@@ -63,7 +67,9 @@ def _create_pyvista_plotter() -> Any | None:
         import pyvista as pv
 
         pv.OFF_SCREEN = True
-        return pv.Plotter(off_screen=True)
+        pl = pv.Plotter(off_screen=True)
+        pl.show_axes()
+        return pl
     except ModuleNotFoundError:
         return None
 
@@ -95,6 +101,7 @@ class KanamApp(TrameApp):
         self._records: list[CellGenerationRecord] = []
         self._preview_cells: list[Cell] = []
         self._inspector_cell: Cell | None = None
+        self._inspector_cells: list[dict[str, Any]] = []
         self._cancel_event = threading.Event()
         self._last_ui_refresh = 0.0
         self._studio_plotter = _create_pyvista_plotter()
@@ -104,6 +111,7 @@ class KanamApp(TrameApp):
 
         self._init_state()
         self._validate_current_config()
+        self._refresh_export_cli_preview()
         self.ui = self._build_ui()
 
     # ------------------------------------------------------------------
@@ -176,6 +184,8 @@ class KanamApp(TrameApp):
                 "inspector_custom_filename": "",
                 "inspector_custom_code": "",
                 "inspector_filename": "",
+                "inspector_cell_items": [],
+                "inspector_selected_cell_idx": 0,
                 "inspector_error": "",
                 "inspector_periodic_tile": False,
                 "inspector_contact_circles": False,
@@ -198,6 +208,44 @@ class KanamApp(TrameApp):
                 "inspector_metrics": {},
                 "has_inspector_cell": False,
                 "inspector_is_3d": False,
+                # Batch Export tab
+                "export_input_path": "",
+                "export_input_kind": "",
+                "export_info_msg": "",
+                "export_error": "",
+                "export_success_msg": "",
+                "export_output_path": "",
+                "export_format": "png",
+                "export_format_items": ["png", "jpg", "jpeg", "webp"],
+                "export_prefix": "",
+                "export_key": "images",
+                "export_selection_mode": "all",
+                "export_selection_value": "",
+                "export_size_w": 512,
+                "export_size_h": 512,
+                "export_color_mode": "rgb",
+                "export_background": 0,
+                "export_facecolor": 255,
+                "export_dpi": 100,
+                "export_custom_shapes_path": "",
+                "export_workers": 1,
+                "export_compress_level": 3,
+                "export_quality": 95,
+                "export_overwrite": False,
+                "export_cli_preview": "kanam export path/to/batch.npz -f png",
+                "export_is_running": False,
+                "export_progress_pct": 0.0,
+                "export_status_text": "",
+                # In-app local file browser dialog
+                "fb_open": False,
+                "fb_target": "input",
+                "fb_title": "Select Batch File",
+                "fb_current_dir": "",
+                "fb_parent_dir": None,
+                "fb_entries": [],
+                "fb_dirs_only": False,
+                "fb_extensions": [],
+                "fb_error": "",
             }
         )
 
@@ -794,10 +842,20 @@ class KanamApp(TrameApp):
         """
         if not self._records:
             return b""
+        summary = self.state.config_summary or {}
+        formats = summary.get("formats") or ["png", "json"]
+        if not formats:
+            formats = ["png", "json"]
         return export_batch_zip_bytes(
             self._records,
             self.state.yaml_text,
-            formats=["png", "json"],
+            formats=list(formats),
+            bundle=bool(summary.get("bundle", False)),
+            save_initial=bool(summary.get("save_initial", False)),
+            save_convergence_plot=bool(
+                summary.get("save_convergence_plot", False)
+            ),
+            color_mode=str(summary.get("color_mode", "rgb")),
             plot_kwargs=self._current_plot_style(),
         )
 
@@ -839,7 +897,7 @@ class KanamApp(TrameApp):
         if cf is None:
             return
         try:
-            cell = load_cell_from_bytes(
+            entries = load_cells_from_bytes(
                 cf.name or "cell.json",
                 cf.content,
                 custom_shape_filename=(
@@ -851,7 +909,20 @@ class KanamApp(TrameApp):
                     or self.state.custom_shape_code
                 ),
             )
-            self._inspector_cell = cell
+            self._inspector_cells = entries
+            self._inspector_cell = entries[0]["cell"]
+            self.state.inspector_cell_items = [
+                {
+                    "title": (
+                        f"Cell {e['index']}"
+                        + (f" (seed {e['seed']})" if e.get("seed") is not None else "")
+                        + (f" [{e['status']}]" if e.get("status") else "")
+                    ),
+                    "value": pos,
+                }
+                for pos, e in enumerate(entries)
+            ]
+            self.state.inspector_selected_cell_idx = 0
             self.state.inspector_filename = cf.name or "cell.json"
             self.state.inspector_error = ""
             self.state.has_inspector_cell = True
@@ -860,6 +931,20 @@ class KanamApp(TrameApp):
             self.state.inspector_error = f"Failed to load cell: {exc}"
         finally:
             self.state.inspector_cell_upload = None
+
+    @change("inspector_selected_cell_idx")
+    def _on_inspector_cell_selected(
+        self, inspector_selected_cell_idx: Any, **_kwargs: Any
+    ) -> None:
+        if not self._inspector_cells:
+            return
+        try:
+            pos = int(inspector_selected_cell_idx)
+        except (TypeError, ValueError):
+            return
+        if 0 <= pos < len(self._inspector_cells):
+            self._inspector_cell = self._inspector_cells[pos]["cell"]
+            self.refresh_inspector_view()
 
     def _inspector_plot_kwargs(self) -> dict[str, Any]:
         def _parse_color(raw: Any, default: int) -> Any:
@@ -963,9 +1048,19 @@ class KanamApp(TrameApp):
             )
             self.state.inspector_image_url = bytes_to_data_url(png)
 
-        self.state.inspector_metrics = compute_cell_metrics(
-            self._inspector_cell
-        )
+        metrics = compute_cell_metrics(self._inspector_cell)
+        if self._inspector_cells:
+            try:
+                pos = int(self.state.inspector_selected_cell_idx or 0)
+            except (TypeError, ValueError):
+                pos = 0
+            if 0 <= pos < len(self._inspector_cells):
+                entry = self._inspector_cells[pos]
+                if entry.get("seed") is not None:
+                    metrics["seed"] = entry["seed"]
+                if entry.get("status"):
+                    metrics["status"] = entry["status"]
+        self.state.inspector_metrics = metrics
         self.state.has_inspector_cell = True
 
     @change(
@@ -1094,6 +1189,11 @@ class KanamApp(TrameApp):
                         value="inspector",
                         prepend_icon="mdi-eye-outline",
                     )
+                    v3.VTab(
+                        "Batch Export",
+                        value="export",
+                        prepend_icon="mdi-export-variant",
+                    )
 
                 v3.VSpacer()
 
@@ -1146,6 +1246,7 @@ class KanamApp(TrameApp):
                     self._build_home_page()
                     self._build_studio_page()
                     self._build_inspector_page()
+                    self._build_export_page()
 
             return layout
 
@@ -1657,8 +1758,8 @@ class KanamApp(TrameApp):
                             )
                             v3.VFileInput(
                                 v_model=("inspector_cell_upload", None),
-                                label="Upload Cell (.json, .yaml, .pkl, .npz)",
-                                accept=".json,.yaml,.yml,.pkl,.pickle,.npz",
+                                label="Upload Cell (.json, .jsonl, .yaml, .pkl)",
+                                accept=".json,.jsonl,.yaml,.yml,.pkl,.pickle",
                                 variant="outlined",
                                 density="compact",
                                 prepend_icon="",
@@ -1672,6 +1773,18 @@ class KanamApp(TrameApp):
                                 density="compact",
                                 text=("'Loaded: ' + inspector_filename",),
                                 classes="mt-3",
+                            )
+                            v3.VSelect(
+                                v_if="inspector_cell_items.length > 1",
+                                v_model=("inspector_selected_cell_idx", 0),
+                                items=("inspector_cell_items", []),
+                                item_title="title",
+                                item_value="value",
+                                label="Select Cell in Batch",
+                                variant="outlined",
+                                density="compact",
+                                hide_details=True,
+                                classes="mt-2",
                             )
                             v3.VAlert(
                                 v_if="inspector_error",
@@ -1745,7 +1858,7 @@ class KanamApp(TrameApp):
                             tile_state_key="inspector_periodic_tile",
                             circles_state_key="inspector_contact_circles",
                             fullscreen_state_key="inspector_fullscreen",
-                            empty_message="Upload a saved .json, .yaml, .pkl, or .npz cell file on the left to inspect and re-export it.",
+                            empty_message="Upload a saved .json, .jsonl, .yaml, or .pkl cell file on the left to inspect and re-export it.",
                             on_render_refresh=self.refresh_inspector_view,
                         )
 
@@ -1779,6 +1892,719 @@ class KanamApp(TrameApp):
                         show_zip=False,
                     )
 
+    # ------------------------------------------------------------------
+    # Batch Export Tab Logic & UI
+    # ------------------------------------------------------------------
+
+    @change(
+        "export_input_path",
+        "export_output_path",
+        "export_format",
+        "export_prefix",
+        "export_key",
+        "export_selection_mode",
+        "export_selection_value",
+        "export_size_w",
+        "export_size_h",
+        "export_color_mode",
+        "export_background",
+        "export_facecolor",
+        "export_dpi",
+        "export_custom_shapes_path",
+        "export_workers",
+        "export_compress_level",
+        "export_quality",
+        "export_overwrite",
+    )
+    def _refresh_export_cli_preview(self, **_kwargs: Any) -> None:
+        in_path = str(self.state.export_input_path or "").strip()
+        ext = Path(in_path).suffix.lower() if in_path else ""
+        if ext == ".jsonl":
+            self.state.export_input_kind = "jsonl"
+            self.state.export_format_items = [
+                "png",
+                "jpg",
+                "jpeg",
+                "webp",
+                "npy",
+                "npz",
+            ]
+        elif ext in (".npz", ".npy"):
+            self.state.export_input_kind = ext.lstrip(".")
+            self.state.export_format_items = ["png", "jpg", "jpeg", "webp"]
+            if self.state.export_format in ("npy", "npz"):
+                self.state.export_format = "png"
+        else:
+            self.state.export_input_kind = ""
+            self.state.export_format_items = ["png", "jpg", "jpeg", "webp"]
+
+        def _as_int(val: Any, default: int) -> int:
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                return default
+
+        self.state.export_cli_preview = build_export_cli_command(
+            input_path=in_path,
+            output_path=str(self.state.export_output_path or ""),
+            fmt=str(self.state.export_format or "png"),
+            prefix=str(self.state.export_prefix or ""),
+            key=str(self.state.export_key or "images"),
+            selection_mode=str(self.state.export_selection_mode or "all"),
+            selection_value=str(self.state.export_selection_value or ""),
+            size_w=_as_int(self.state.export_size_w, 512),
+            size_h=_as_int(self.state.export_size_h, 512),
+            color_mode=str(self.state.export_color_mode or "rgb"),
+            background=_as_int(self.state.export_background, 0),
+            facecolor=_as_int(self.state.export_facecolor, 255),
+            dpi=_as_int(self.state.export_dpi, 100),
+            custom_shapes_path=str(self.state.export_custom_shapes_path or ""),
+            workers=_as_int(self.state.export_workers, 1),
+            compress_level=_as_int(self.state.export_compress_level, 3),
+            quality=_as_int(self.state.export_quality, 95),
+            overwrite=bool(self.state.export_overwrite),
+        )
+
+    def _fb_load_dir(self, directory: str | None) -> None:
+        exts = list(self.state.fb_extensions or []) or None
+        try:
+            listing = list_dir_entries(
+                directory,
+                extensions=exts,
+                dirs_only=bool(self.state.fb_dirs_only),
+            )
+            self.state.fb_current_dir = listing["current_dir"]
+            self.state.fb_parent_dir = listing["parent_dir"]
+            self.state.fb_entries = listing["entries"]
+            self.state.fb_error = ""
+        except Exception as exc:
+            self.state.fb_error = f"{type(exc).__name__}: {exc}"
+
+    def open_file_browser(self, target: str) -> None:
+        """Open the in-app server filesystem browser for ``input``, ``output``, or ``custom_shapes``."""
+        self.state.fb_target = target
+        if target == "output":
+            self.state.fb_title = "Select Output Directory"
+            self.state.fb_dirs_only = True
+            self.state.fb_extensions = []
+            start = str(self.state.export_output_path or self.state.export_input_path or "")
+        elif target == "custom_shapes":
+            self.state.fb_title = "Select Custom Shapes Python File (.py)"
+            self.state.fb_dirs_only = False
+            self.state.fb_extensions = [".py"]
+            start = str(self.state.export_custom_shapes_path or self.state.export_input_path or "")
+        else:
+            self.state.fb_title = "Select Input File (.npz, .npy, .jsonl)"
+            self.state.fb_dirs_only = False
+            self.state.fb_extensions = [".npz", ".npy", ".jsonl"]
+            start = str(self.state.export_input_path or "")
+
+        self._fb_load_dir(start or None)
+        self.state.fb_open = True
+
+    def fb_go_parent(self) -> None:
+        parent = self.state.fb_parent_dir
+        if parent:
+            self._fb_load_dir(str(parent))
+
+    def fb_navigate_to_current(self) -> None:
+        self._fb_load_dir(str(self.state.fb_current_dir or ""))
+
+    def fb_select_entry(self, entry_path: str, is_dir: bool) -> None:
+        if is_dir:
+            self._fb_load_dir(entry_path)
+            return
+        target = str(self.state.fb_target or "input")
+        if target == "custom_shapes":
+            self.state.export_custom_shapes_path = entry_path
+        else:
+            self.state.export_input_path = entry_path
+            self._refresh_export_cli_preview()
+            self.inspect_export_file()
+        self.state.fb_open = False
+
+    def fb_select_current_dir(self) -> None:
+        if self.state.fb_current_dir:
+            self.state.export_output_path = str(self.state.fb_current_dir)
+            self._refresh_export_cli_preview()
+        self.state.fb_open = False
+
+    def inspect_export_file(self) -> None:
+        """Inspect the selected local ``.npz``, ``.npy``, or ``.jsonl`` file header."""
+        self.state.export_error = ""
+        self.state.export_success_msg = ""
+        try:
+            info = inspect_export_source(
+                str(self.state.export_input_path or ""),
+                key=str(self.state.export_key or "images").strip() or "images",
+            )
+            self.state.export_info_msg = info["message"]
+            self.state.export_input_kind = info["kind"]
+        except Exception as exc:
+            self.state.export_info_msg = ""
+            self.state.export_error = f"{type(exc).__name__}: {exc}"
+
+    async def run_batch_export(self) -> None:
+        """Run ``export_batch_images`` or ``render_batch_jsonl`` in a worker thread."""
+        import time
+
+        from ..batch import (
+            _inspect_batch_image_header,
+            count_jsonl_records,
+            export_batch_images,
+            parse_indices_spec,
+            parse_range_spec,
+            render_batch_jsonl,
+        )
+
+        raw_in = str(self.state.export_input_path or "").strip()
+        if not raw_in:
+            self.state.export_error = "Please enter a local .npz, .npy, or .jsonl file path."
+            return
+
+        self.state.export_is_running = True
+        self.state.export_error = ""
+        self.state.export_success_msg = ""
+        self.state.export_progress_pct = 0.0
+        self.state.export_status_text = "Starting export..."
+        self.state.flush()
+
+        loop = asyncio.get_running_loop()
+
+        def _update_progress(done: int, total: int) -> None:
+            pct = (done / total * 100.0) if total > 0 else 100.0
+
+            def _apply() -> None:
+                self.state.export_progress_pct = round(pct, 1)
+                self.state.export_status_text = f"Processed {done}/{total} ({pct:.1f}%)"
+                self.state.flush()
+
+            loop.call_soon_threadsafe(_apply)
+
+        def _do_export() -> str:
+            t0 = time.perf_counter()
+            in_path = Path(raw_in).expanduser()
+            if not in_path.is_file():
+                raise FileNotFoundError(f"Input file not found: {in_path}")
+            ext = in_path.suffix.lower()
+            fmt = str(self.state.export_format or "png").lower()
+            prefix_raw = str(self.state.export_prefix or "").strip()
+            key = str(self.state.export_key or "images").strip() or "images"
+            sel_mode = str(self.state.export_selection_mode or "all")
+            sel_val = str(self.state.export_selection_value or "").strip()
+            workers = int(self.state.export_workers if self.state.export_workers is not None else 1)
+            compress_level = int(self.state.export_compress_level if self.state.export_compress_level is not None else 3)
+            quality = int(self.state.export_quality if self.state.export_quality is not None else 95)
+            overwrite = bool(self.state.export_overwrite)
+            raw_out = str(self.state.export_output_path or "").strip()
+
+            if ext == ".jsonl":
+                n_total = count_jsonl_records(in_path)
+                indices: list[int] | None = None
+                if sel_mode == "range" and sel_val:
+                    indices = parse_range_spec(sel_val, n_total)
+                elif sel_mode == "indices" and sel_val:
+                    indices = parse_indices_spec(sel_val, n_total)
+
+                width = int(self.state.export_size_w or 512)
+                height = int(self.state.export_size_h or 512)
+                is_array_fmt = fmt in ("npy", "npz")
+                if raw_out:
+                    out_target = Path(raw_out).expanduser()
+                elif is_array_fmt:
+                    out_target = in_path.parent / f"{in_path.stem}_{width}x{height}.{fmt}"
+                else:
+                    out_target = in_path.parent / f"{in_path.stem}_{width}x{height}_images"
+
+                cs_raw = str(self.state.export_custom_shapes_path or "").strip()
+                custom_shapes = [cs_raw] if cs_raw else None
+                paths = render_batch_jsonl(
+                    in_path,
+                    out_target,
+                    fmt=fmt,
+                    prefix=prefix_raw or None,
+                    size=(width, height),
+                    color_mode=str(self.state.export_color_mode or "rgb"),
+                    background=int(self.state.export_background if self.state.export_background is not None else 0),
+                    foreground=int(self.state.export_facecolor if self.state.export_facecolor is not None else 255),
+                    dpi=int(self.state.export_dpi or 100),
+                    indices=indices,
+                    custom_shapes=custom_shapes,
+                    num_workers=workers,
+                    overwrite=overwrite,
+                    compress_level=compress_level,
+                    quality=quality,
+                    on_progress=_update_progress,
+                )
+                elapsed = time.perf_counter() - t0
+                count = len(indices) if indices is not None else n_total
+                if is_array_fmt and paths:
+                    return f"Rendered {count} cell(s) to {paths[0]} in {elapsed:.2f}s."
+                return f"Exported {len(paths)} image(s) to {out_target} in {elapsed:.2f}s."
+
+            if ext in (".npz", ".npy"):
+                if fmt in ("npy", "npz"):
+                    raise ValueError(
+                        f"Output format '{fmt}' is only supported for .jsonl inputs."
+                    )
+                n_total, _, _, _ = _inspect_batch_image_header(in_path, key=key)
+                indices = None
+                if sel_mode == "range" and sel_val:
+                    indices = parse_range_spec(sel_val, n_total)
+                elif sel_mode == "indices" and sel_val:
+                    indices = parse_indices_spec(sel_val, n_total)
+                out_dir = (
+                    Path(raw_out).expanduser()
+                    if raw_out
+                    else in_path.parent / f"{in_path.stem}_images"
+                )
+                paths = export_batch_images(
+                    in_path,
+                    out_dir,
+                    fmt=fmt,
+                    prefix=prefix_raw or "cell",
+                    key=key,
+                    indices=indices,
+                    num_workers=workers,
+                    overwrite=overwrite,
+                    compress_level=compress_level,
+                    quality=quality,
+                )
+                elapsed = time.perf_counter() - t0
+                return f"Exported {len(paths)} image(s) to {out_dir} in {elapsed:.2f}s."
+
+            raise ValueError(
+                f"Unsupported input format '{ext}'. Expected '.npz', '.npy', or '.jsonl'."
+            )
+
+        try:
+            msg = await asyncio.to_thread(_do_export)
+            self.state.export_progress_pct = 100.0
+            self.state.export_status_text = "Complete"
+            self.state.export_success_msg = msg
+        except Exception as exc:
+            self.state.export_error = f"{type(exc).__name__}: {exc}"
+            self.state.export_status_text = "Failed"
+        finally:
+            self.state.export_is_running = False
+            self.state.flush()
+
+    def _build_export_page(self) -> None:
+        with v3.VContainer(
+            v_show="active_page === 'export'", fluid=True, classes="pa-0"
+        ):
+            with v3.VRow():
+                # Left: Options panel
+                with v3.VCol(cols="12", lg="5"):
+                    with v3.VCard(variant="outlined", classes="mb-3"):
+                        with v3.VCardTitle(
+                            classes="text-subtitle-1 font-weight-bold d-flex align-center"
+                        ):
+                            v3.VIcon(
+                                "mdi-export-variant",
+                                size="small",
+                                color="primary",
+                                classes="mr-2",
+                            )
+                            html.Span("Batch Export & Re-render")
+                        with v3.VCardText():
+                            html.Div(
+                                "Point to a local .npz/.npy archive to unpack raster images, or a .jsonl batch to faithfully re-render at any resolution and color mode.",
+                                classes="text-caption text-medium-emphasis mb-3",
+                            )
+                            v3.VTextField(
+                                v_model=("export_input_path", ""),
+                                label="Input File Path (.npz, .npy, .jsonl)",
+                                placeholder="/path/to/batch.npz or /path/to/batch.jsonl",
+                                variant="outlined",
+                                density="compact",
+                                prepend_inner_icon="mdi-file-outline",
+                                classes="mb-2",
+                                hide_details=True,
+                            )
+                            with html.Div(classes="d-flex ga-2 mb-3"):
+                                v3.VBtn(
+                                    "Browse...",
+                                    size="small",
+                                    variant="tonal",
+                                    color="primary",
+                                    prepend_icon="mdi-folder-open-outline",
+                                    click=(self.open_file_browser, "['input']"),
+                                )
+                                v3.VBtn(
+                                    "Inspect File",
+                                    size="small",
+                                    variant="tonal",
+                                    color="secondary",
+                                    prepend_icon="mdi-magnify",
+                                    disabled=("!export_input_path",),
+                                    click=self.inspect_export_file,
+                                )
+                            v3.VAlert(
+                                v_if="export_info_msg",
+                                type="info",
+                                variant="tonal",
+                                density="compact",
+                                text=("export_info_msg",),
+                                classes="mb-3",
+                            )
+
+                            v3.VDivider(classes="my-3")
+                            v3.VTextField(
+                                v_model=("export_output_path", ""),
+                                label="Output Path (optional)",
+                                placeholder="Leave blank for default next to input",
+                                variant="outlined",
+                                density="compact",
+                                prepend_inner_icon="mdi-folder-outline",
+                                classes="mb-2",
+                                hide_details=True,
+                            )
+                            v3.VBtn(
+                                "Browse Folder...",
+                                size="small",
+                                variant="tonal",
+                                color="primary",
+                                prepend_icon="mdi-folder-open-outline",
+                                click=(self.open_file_browser, "['output']"),
+                                classes="mb-3",
+                            )
+                            with v3.VRow(dense=True, classes="mb-2"):
+                                with v3.VCol(cols="6"):
+                                    v3.VSelect(
+                                        v_model=("export_format", "png"),
+                                        items=("export_format_items", ["png", "jpg", "jpeg", "webp"]),
+                                        label="Output Format",
+                                        variant="outlined",
+                                        density="compact",
+                                        hide_details=True,
+                                    )
+                                with v3.VCol(cols="6"):
+                                    v3.VTextField(
+                                        v_model=("export_prefix", ""),
+                                        label="Prefix (optional)",
+                                        placeholder="cell / batch",
+                                        variant="outlined",
+                                        density="compact",
+                                        hide_details=True,
+                                    )
+                            v3.VTextField(
+                                v_if="export_input_kind === 'npz'",
+                                v_model=("export_key", "images"),
+                                label="NPZ Array Key",
+                                variant="outlined",
+                                density="compact",
+                                classes="mb-3",
+                                hide_details=True,
+                            )
+
+                            # Re-render options (JSONL only)
+                            with html.Div(v_if="export_input_kind === 'jsonl'"):
+                                v3.VDivider(classes="my-3")
+                                html.Div(
+                                    "Re-render Settings (.jsonl)",
+                                    classes="text-subtitle-2 font-weight-bold mb-2",
+                                )
+                                with v3.VRow(dense=True, classes="mb-2"):
+                                    with v3.VCol(cols="4"):
+                                        v3.VTextField(
+                                            v_model=("export_size_w", 512),
+                                            label="Width (px)",
+                                            type="number",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                    with v3.VCol(cols="4"):
+                                        v3.VTextField(
+                                            v_model=("export_size_h", 512),
+                                            label="Height (px)",
+                                            type="number",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                    with v3.VCol(cols="4"):
+                                        v3.VSelect(
+                                            v_model=("export_color_mode", "rgb"),
+                                            items=(["rgb", "grayscale", "binary"],),
+                                            label="Color Mode",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                with v3.VRow(dense=True, classes="mb-2"):
+                                    with v3.VCol(cols="4"):
+                                        v3.VTextField(
+                                            v_model=("export_background", 0),
+                                            label="Background",
+                                            type="number",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                    with v3.VCol(cols="4"):
+                                        v3.VTextField(
+                                            v_model=("export_facecolor", 255),
+                                            label="Facecolor",
+                                            type="number",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                    with v3.VCol(cols="4"):
+                                        v3.VTextField(
+                                            v_model=("export_dpi", 100),
+                                            label="DPI",
+                                            type="number",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                v3.VTextField(
+                                    v_model=("export_custom_shapes_path", ""),
+                                    label="Custom Shapes .py Path (optional)",
+                                    placeholder="/path/to/custom_shapes.py",
+                                    variant="outlined",
+                                    density="compact",
+                                    classes="mb-2",
+                                    hide_details=True,
+                                )
+                                v3.VBtn(
+                                    "Browse .py...",
+                                    size="small",
+                                    variant="tonal",
+                                    color="primary",
+                                    prepend_icon="mdi-folder-open-outline",
+                                    click=(self.open_file_browser, "['custom_shapes']"),
+                                    classes="mb-2",
+                                )
+
+                            v3.VDivider(classes="my-3")
+                            html.Div(
+                                "Selection & Execution",
+                                classes="text-subtitle-2 font-weight-bold mb-2",
+                            )
+                            with v3.VRow(dense=True, classes="mb-2"):
+                                with v3.VCol(cols="5"):
+                                    v3.VSelect(
+                                        v_model=("export_selection_mode", "all"),
+                                        items=(
+                                            [
+                                                {"title": "All cells", "value": "all"},
+                                                {"title": "Range (start:stop:step)", "value": "range"},
+                                                {"title": "Indices (0,5,42)", "value": "indices"},
+                                            ],
+                                        ),
+                                        item_title="title",
+                                        item_value="value",
+                                        label="Subset",
+                                        variant="outlined",
+                                        density="compact",
+                                        hide_details=True,
+                                    )
+                                with v3.VCol(cols="7"):
+                                    v3.VTextField(
+                                        v_model=("export_selection_value", ""),
+                                        label="Range / Indices",
+                                        placeholder="0:100:2 or 0,5,42",
+                                        disabled=("export_selection_mode === 'all'",),
+                                        variant="outlined",
+                                        density="compact",
+                                        hide_details=True,
+                                    )
+                            with v3.VRow(dense=True, align="center"):
+                                with v3.VCol(cols="4"):
+                                    v3.VTextField(
+                                        v_model=("export_workers", 1),
+                                        label="Workers (0=all)",
+                                        type="number",
+                                        variant="outlined",
+                                        density="compact",
+                                        hide_details=True,
+                                    )
+                                with v3.VCol(cols="4"):
+                                    v3.VTextField(
+                                        v_if="export_format === 'png'",
+                                        v_model=("export_compress_level", 3),
+                                        label="PNG Level (0-9)",
+                                        type="number",
+                                        variant="outlined",
+                                        density="compact",
+                                        hide_details=True,
+                                    )
+                                    v3.VTextField(
+                                        v_if="['jpg', 'jpeg', 'webp'].includes(export_format)",
+                                        v_model=("export_quality", 95),
+                                        label="Quality (1-100)",
+                                        type="number",
+                                        variant="outlined",
+                                        density="compact",
+                                        hide_details=True,
+                                    )
+                                with v3.VCol(cols="4"):
+                                    v3.VSwitch(
+                                        v_model=("export_overwrite", False),
+                                        label="Overwrite",
+                                        color="primary",
+                                        density="compact",
+                                        hide_details=True,
+                                    )
+
+                # Right: CLI Preview + Run panel
+                with v3.VCol(cols="12", lg="7"):
+                    with v3.VCard(variant="outlined", classes="mb-3"):
+                        with v3.VCardTitle(
+                            classes="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between"
+                        ):
+                            html.Span("Equivalent CLI Command")
+                            v3.VBtn(
+                                "Copy",
+                                size="small",
+                                variant="tonal",
+                                color="primary",
+                                prepend_icon="mdi-content-copy",
+                                click="window.navigator && navigator.clipboard.writeText(export_cli_preview)",
+                            )
+                        with v3.VCardText():
+                            html.Pre(
+                                "{{ export_cli_preview }}",
+                                classes="pa-3 rounded bg-grey-lighten-4 text-body-2",
+                                style="white-space: pre-wrap; word-break: break-all; font-family: monospace;",
+                            )
+
+                    with v3.VCard(variant="outlined"):
+                        with v3.VCardText():
+                            v3.VBtn(
+                                "Run Export",
+                                color="primary",
+                                size="large",
+                                block=True,
+                                prepend_icon="mdi-play",
+                                loading=("export_is_running",),
+                                disabled=("export_is_running || !export_input_path",),
+                                click=self.run_batch_export,
+                                classes="mb-3",
+                            )
+                            with html.Div(v_if="export_is_running || export_progress_pct > 0"):
+                                v3.VProgressLinear(
+                                    model_value=("export_progress_pct", 0),
+                                    color="primary",
+                                    height="8",
+                                    rounded=True,
+                                    classes="mb-1",
+                                )
+                                html.Div(
+                                    "{{ export_status_text }}",
+                                    classes="text-caption text-medium-emphasis mb-2",
+                                )
+                            v3.VAlert(
+                                v_if="export_success_msg",
+                                type="success",
+                                variant="tonal",
+                                density="compact",
+                                text=("export_success_msg",),
+                                classes="mt-2",
+                            )
+                            v3.VAlert(
+                                v_if="export_error",
+                                type="error",
+                                variant="tonal",
+                                density="compact",
+                                text=("export_error",),
+                                classes="mt-2",
+                            )
+
+            # In-app server file/folder browser dialog
+            with v3.VDialog(v_model=("fb_open", False), max_width="680"):
+                with v3.VCard():
+                    with v3.VCardTitle(
+                        classes="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between"
+                    ):
+                        html.Span("{{ fb_title }}")
+                        v3.VBtn(
+                            icon="mdi-close",
+                            variant="text",
+                            size="small",
+                            click="fb_open = false",
+                        )
+                    v3.VDivider()
+                    with v3.VCardText():
+                        with html.Div(classes="d-flex align-center ga-2 mb-2"):
+                            v3.VBtn(
+                                icon="mdi-arrow-up",
+                                size="small",
+                                variant="tonal",
+                                disabled=("!fb_parent_dir",),
+                                click=self.fb_go_parent,
+                                title="Parent directory",
+                            )
+                            v3.VTextField(
+                                v_model=("fb_current_dir", ""),
+                                label="Current Directory",
+                                variant="outlined",
+                                density="compact",
+                                hide_details=True,
+                                keyup_enter=self.fb_navigate_to_current,
+                            )
+                            v3.VBtn(
+                                "Go",
+                                size="small",
+                                variant="tonal",
+                                click=self.fb_navigate_to_current,
+                            )
+                        v3.VAlert(
+                            v_if="fb_error",
+                            type="error",
+                            variant="tonal",
+                            density="compact",
+                            text=("fb_error",),
+                            classes="mb-2",
+                        )
+                        with v3.VList(
+                            density="compact",
+                            style="max-height: 340px; overflow-y: auto; border: 1px solid rgba(0,0,0,0.12); border-radius: 6px;",
+                        ):
+                            with v3.VListItem(
+                                v_for="(entry, idx) in fb_entries",
+                                key="entry.path",
+                                click=(
+                                    self.fb_select_entry,
+                                    "[entry.path, entry.is_dir]",
+                                ),
+                            ):
+                                with v3.Template(v_slot_prepend=True):
+                                    v3.VIcon(
+                                        ("entry.is_dir ? 'mdi-folder' : 'mdi-file-outline'",),
+                                        color=("entry.is_dir ? 'amber-darken-2' : 'primary'",),
+                                        size="small",
+                                    )
+                                v3.VListItemTitle("{{ entry.name }}")
+                                with v3.Template(v_slot_append=True):
+                                    html.Span(
+                                        "{{ entry.size_str }}",
+                                        classes="text-caption text-medium-emphasis",
+                                    )
+                            v3.VListItem(
+                                v_if="fb_entries.length === 0",
+                                title="No matching files or folders here.",
+                                disabled=True,
+                            )
+                    v3.VDivider()
+                    with v3.VCardActions(classes="justify-end ga-2"):
+                        v3.VBtn(
+                            "Cancel",
+                            variant="text",
+                            click="fb_open = false",
+                        )
+                        v3.VBtn(
+                            "Select This Folder",
+                            v_if="fb_dirs_only",
+                            color="primary",
+                            variant="elevated",
+                            click=self.fb_select_current_dir,
+                        )
+
     def _build_export_bar(
         self,
         *,
@@ -1799,7 +2625,9 @@ class KanamApp(TrameApp):
                     ("PNG", "png", "image/png"),
                     ("PDF", "pdf", "application/pdf"),
                     ("JSON", "json", "application/json"),
+                    ("JSONL", "jsonl", "application/x-ndjson"),
                     ("YAML", "yaml", "text/yaml"),
+                    ("NPY", "npy", "application/octet-stream"),
                     ("NPZ", "npz", "application/octet-stream"),
                 ]
                 for label, fmt, mime in base_formats:

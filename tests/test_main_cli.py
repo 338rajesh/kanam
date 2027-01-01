@@ -33,7 +33,6 @@ def test_periodicity_supported(tmp_path):
         "solver": {"init_method": "uniform", "optimiser": {"name": "nmspg"}},
         "export": {
             "output_dir": str(tmp_path),
-            "as_array": False,
             "formats": ["json"],
             "background": 0,
             "facecolor": 255,
@@ -79,7 +78,6 @@ def test_cli_main_invocation(tmp_path, monkeypatch):
         },
         "export": {
             "output_dir": str(out_dir),
-            "as_array": False,
             "formats": ["json"],
             "background": 0,
             "facecolor": 255,
@@ -93,6 +91,7 @@ def test_cli_main_invocation(tmp_path, monkeypatch):
     prof_file = tmp_path / "run.prof"
     test_args = [
         "kanam",
+        "generate",
         str(cfg_path),
         "--log",
         "debug",

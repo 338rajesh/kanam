@@ -100,7 +100,6 @@ def test_config_loading_with_custom_shapes(tmp_path):
             "optimiser": {"name": "nmspg", "max_iter": 50},
         },
         "export": {
-            "as_array": False,
             "formats": ["json"],
             "output_dir": str(tmp_path / "out"),
             "image_dimensions": [100, 100],
@@ -257,12 +256,12 @@ def test_serialization_roundtrip(tmp_path):
     assert np.isclose(loaded_s.radius, 1.5)
     assert np.isclose(loaded_s.position.x, 10.0)
 
-    # NPZ roundtrip
-    npz_path = tmp_path / "cell.npz"
-    cell.save(npz_path)
-    loaded_npz = Cell.load(npz_path)
-    assert len(loaded_npz.shapes) == 1
-    assert isinstance(next(iter(loaded_npz.shapes)), stadium_cls)
+    # JSONL roundtrip
+    jsonl_path = tmp_path / "cell.jsonl"
+    cell.save(jsonl_path)
+    loaded_jsonl = Cell.load(jsonl_path)
+    assert len(loaded_jsonl.shapes) == 1
+    assert isinstance(next(iter(loaded_jsonl.shapes)), stadium_cls)
 
 
 def test_generate_cell_2d_e2e(tmp_path):
@@ -296,7 +295,6 @@ def test_generate_cell_2d_e2e(tmp_path):
             "optimiser": {"name": "nmspg", "max_iter": 20},
         },
         "export": {
-            "as_array": False,
             "formats": ["png", "json"],
             "output_dir": str(tmp_path / "e2e_out"),
             "image_dimensions": [100, 100],
@@ -313,6 +311,7 @@ def test_generate_cell_2d_e2e(tmp_path):
     assert len(results) == 1
     _, final_cell = results[0]
     assert len(final_cell.shapes) > 0
-    assert (tmp_path / "e2e_out" / "initial_0.png").exists()
-    assert (tmp_path / "e2e_out" / "initial_0.json").exists()
+    assert not (tmp_path / "e2e_out" / "initial_0.png").exists()
+    assert not (tmp_path / "e2e_out" / "initial_0.json").exists()
+    assert (tmp_path / "e2e_out" / "final_0.png").exists()
     assert (tmp_path / "e2e_out" / "final_0.json").exists()

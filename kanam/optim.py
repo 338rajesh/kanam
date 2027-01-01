@@ -196,6 +196,7 @@ class OptimisationResult:
     f_eval_count: int = 0
     g_eval_count: int = 0
     proj_eval_count: int = 0
+    final_f: float | None = None
 
     def __post_init__(self) -> None:
         n = self.iter_count
@@ -203,6 +204,8 @@ class OptimisationResult:
             raise ValueError("Length of f_history must match iter_count + 1.")
         if self.g_norm_history and (len(self.g_norm_history) != n + 1):
             raise ValueError("Length of g_norm_history must match iter_count + 1.")
+        if self.final_f is None and self.f_history:
+            object.__setattr__(self, "final_f", float(self.f_history[-1]))
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -241,6 +244,7 @@ def nmspg(
     ls_iter_max: int = 20,
     p_bar: bool | None = None,
     callback: Callable[[int, float, float], bool | None] | None = None,
+    track_history: bool = True,
 ) -> OptimisationResult:
     r"""
     Non-monotone Spectral Projected Gradient (NM-SPG) algorithm.
@@ -353,8 +357,9 @@ def nmspg(
     x_k = np.array(x0, dtype=np.float32).copy()
     f_k = objective.func(x_k)
     g_k = objective.grad(x_k)
-    f_history = [f_k]
-    g_norm_history = [float(np.linalg.norm(g_k, ord=np.inf))]
+    g_norm_k = float(np.linalg.norm(g_k, ord=np.inf))
+    f_history: list[float] | None = [float(f_k)] if track_history else None
+    g_norm_history: list[float] | None = [g_norm_k] if track_history else None
 
     f_memory = deque([f_k] * iter_memory)
 
@@ -385,7 +390,7 @@ def nmspg(
                 f"[Iteration {k + 1}/{iter_max}]"
                 f"[d_inf_norm: {d_inf_norm_k:.4g}]"
                 f"[f: {f_k:.4g}]"
-                f"[g_norm: {g_norm_history[-1]:.4g}]",
+                f"[g_norm: {g_norm_k:.4g}]",
                 end="",
             )
 
@@ -456,10 +461,13 @@ def nmspg(
         x_k = x_kp1
         f_k = f_trial
         g_k = g_kp1
+        g_norm_k = float(np.linalg.norm(g_k, ord=np.inf))
         ssl_k = ssl_kp1
 
-        f_history.append(f_k)
-        g_norm_history.append(float(np.linalg.norm(g_k, ord=np.inf)))
+        if f_history is not None:
+            f_history.append(float(f_k))
+        if g_norm_history is not None:
+            g_norm_history.append(g_norm_k)
         f_memory.popleft()
         f_memory.append(f_k)
 
@@ -473,10 +481,11 @@ def nmspg(
         x_optimal=np.asarray(x_k),
         status=status,
         failure_message=failure_message,
-        f_history=[float(i) for i in f_history],
+        f_history=f_history,
         g_norm_history=g_norm_history,
         iter_count=k,
         f_eval_count=objective._eval_count["func"],
         g_eval_count=objective._eval_count["grad"],
         proj_eval_count=objective._eval_count["proj"],
+        final_f=float(f_k),
     )

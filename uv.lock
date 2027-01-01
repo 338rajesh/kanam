@@ -685,6 +685,8 @@ viz3d = [
 dev = [
     { name = "ipykernel" },
     { name = "ipython" },
+    { name = "kanam" },
+    { name = "npeek" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "snakeviz" },
@@ -709,6 +711,8 @@ provides-extras = ["viz3d", "ui"]
 dev = [
     { name = "ipykernel", specifier = "~=7.3" },
     { name = "ipython", specifier = "~=9.17" },
+    { name = "kanam", editable = "." },
+    { name = "npeek", specifier = ">=1.0.0" },
     { name = "pytest", specifier = "~=9.1" },
     { name = "pytest-cov", specifier = ">=6.0" },
     { name = "snakeviz", specifier = ">=2.2.2" },
@@ -1006,6 +1010,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/5e/a6/a2775b388a14b5ea0c894bbe513c0d3e04e65e8ae583e60f5357722b8e03/nest_asyncio2-1.7.3.tar.gz", hash = "sha256:2e9a84d5d1efe6d020c72988d21aec569bac42d98af2ff6b9de24640c5d22a34", size = 15642, upload-time = "2026-09-22T17:15:06.709Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/29/dd/a8bebc78975a7466932077a0973cbab4361a32368b1d28d40683ec19333c/nest_asyncio2-1.7.3-py3-none-any.whl", hash = "sha256:2bc87bdca654e719425145f5e84eaeb0080b013fdd47d65729a7d66243f4987c", size = 8364, upload-time = "2026-09-22T17:15:05.492Z" },
+]
+
+[[package]]
+name = "npeek"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/70/a5/703c7f63f10530029685f0e22f1f7a40d72e6a4bcdec4c67cf065baa0918/npeek-1.0.0.tar.gz", hash = "sha256:8c3462e408bd0bd7a5dffd54b2d827ddb34b236b4dec9bc7255bce981f48eda4", size = 39491, upload-time = "2026-12-26T07:38:53.974Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/be/af/8263d380f2df20facf6bd802ab5f572bc28afe97b083276675dff17b6c9e/npeek-1.0.0-py3-none-any.whl", hash = "sha256:6b9357181acddf2c65bc9643cba6a5b79aa234cedc3ac5960eaee7fe5e95ca79", size = 39990, upload-time = "2026-12-26T07:38:52.695Z" },
 ]
 
 [[package]]

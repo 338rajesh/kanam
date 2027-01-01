@@ -58,7 +58,8 @@ def test_cli_parser_profile_flags():
     parser = build_parser()
 
     # Default arguments
-    args = parser.parse_args(["demo/config.yaml"])
+    args = parser.parse_args(["generate", "demo/config.yaml"])
+    assert args.command == "generate"
     assert args.config_file == "demo/config.yaml"
     assert args.profile is False
     assert args.profile_output is None
@@ -67,6 +68,7 @@ def test_cli_parser_profile_flags():
 
     # Profile enabled with custom options
     custom_args = parser.parse_args([
+        "generate",
         "demo/config.yaml",
         "--profile",
         "--profile-output",
