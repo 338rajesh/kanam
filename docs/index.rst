@@ -239,21 +239,29 @@ The web UI provides three coordinated views:
 * **Generate Studio**: YAML upload/download/editor with live schema validation, optional custom shape ``.py`` editor, fast initial previews, asynchronous 2D/3D NM-SPG optimization with live progress and cancellation, multi-cell selector chips, 2x2 / 2x2x2 periodic seam tiling, contact-circle overlays, interactive 3D PyVista rendering (with 2D-to-3D extrusion & configurable thickness), convergence charts, and single/ZIP/mesh (VTK/VTU/STL) exports.
 * **Cell Inspector**: Standalone loader for saved ``.json``, ``.yaml``, ``.pkl``, and ``.npz`` cell files with customizable styling, 2D-to-3D extrusion, and multi-format re-export.
 
-.. figure:: _static/ui/HomeSF.png
+.. figure:: _static/ui/KanamUIHome.png
    :align: center
    :width: 90%
    :alt: Kanam Studio Home Page
 
    **Home**: Overview of capabilities, registered 2D/3D shapes, and quick-start presets.
 
-.. figure:: _static/ui/GenerationSF.png
+.. figure:: _static/ui/KanamUI2DView.png
    :align: center
    :width: 90%
-   :alt: Kanam Generate Studio
+   :alt: Kanam Generate Studio - 2D View
+
+   **Generate Studio**: Live YAML configuration editor, instant validation, and 2D viewport.
+
+.. figure:: _static/ui/KanamUI3DView.png
+   :align: center
+   :width: 90%
+   :alt: Kanam Generate Studio - 3D View
 
    **Generate Studio**: Live YAML configuration editor, instant validation, and interactive 3D PyVista viewport (including 2D-to-3D extrusion).
 
-.. figure:: _static/ui/InspectorSF.png
+
+.. figure:: _static/ui/KanamUICellInspector.png
    :align: center
    :width: 90%
    :alt: Kanam Cell Inspector

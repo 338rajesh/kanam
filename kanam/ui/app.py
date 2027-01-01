@@ -42,8 +42,11 @@ from .backend import (
     build_export_cli_command,
     bytes_to_data_url,
     compute_cell_metrics,
+    compute_ui_batch_statistics,
+    compute_ui_cell_statistics,
     export_batch_zip_bytes,
     export_cell_bytes,
+    export_statistics_bytes,
     inspect_export_source,
     list_dir_entries,
     load_cells_from_bytes,
@@ -102,6 +105,10 @@ class KanamApp(TrameApp):
         self._preview_cells: list[Cell] = []
         self._inspector_cell: Cell | None = None
         self._inspector_cells: list[dict[str, Any]] = []
+        self._studio_cell_stats_cache: dict[tuple[Any, ...], Any] = {}
+        self._studio_batch_stats_cache: dict[tuple[Any, ...], Any] = {}
+        self._inspector_cell_stats_cache: dict[tuple[Any, ...], Any] = {}
+        self._inspector_batch_stats_cache: dict[tuple[Any, ...], Any] = {}
         self._cancel_event = threading.Event()
         self._last_ui_refresh = 0.0
         self._studio_plotter = _create_pyvista_plotter()
@@ -176,9 +183,19 @@ class KanamApp(TrameApp):
                 "studio_image_url": "",
                 "convergence_image_url": "",
                 "studio_metrics": {},
+                "studio_cell_count": 0,
+                "studio_stats_scope": "cell",
+                "studio_stats_boundary": "auto",
+                "studio_stats_bins": 60,
+                "studio_stats_loading": False,
+                "studio_stats_error": "",
+                "studio_stats_summary": {},
+                "studio_stats_plots": {},
+                "studio_stats_per_cell": [],
                 # Cell Inspector
                 "inspector_sidebar_collapsed": False,
                 "inspector_fullscreen": False,
+                "inspector_subtab": "viewport",
                 "inspector_cell_upload": None,
                 "inspector_custom_upload": None,
                 "inspector_custom_filename": "",
@@ -206,6 +223,15 @@ class KanamApp(TrameApp):
                 "inspector_size": 512,
                 "inspector_image_url": "",
                 "inspector_metrics": {},
+                "inspector_cell_count": 0,
+                "inspector_stats_scope": "cell",
+                "inspector_stats_boundary": "auto",
+                "inspector_stats_bins": 60,
+                "inspector_stats_loading": False,
+                "inspector_stats_error": "",
+                "inspector_stats_summary": {},
+                "inspector_stats_plots": {},
+                "inspector_stats_per_cell": [],
                 "has_inspector_cell": False,
                 "inspector_is_3d": False,
                 # Batch Export tab
@@ -557,6 +583,289 @@ class KanamApp(TrameApp):
             self.state.has_records = False
         self.state.has_studio_result = True
 
+    def _clear_studio_stats_cache(self) -> None:
+        self._studio_cell_stats_cache.clear()
+        self._studio_batch_stats_cache.clear()
+        self.state.studio_stats_summary = {}
+        self.state.studio_stats_plots = {}
+        self.state.studio_stats_per_cell = []
+        self.state.studio_stats_error = ""
+
+    def _clear_inspector_stats_cache(self) -> None:
+        self._inspector_cell_stats_cache.clear()
+        self._inspector_batch_stats_cache.clear()
+        self.state.inspector_stats_summary = {}
+        self.state.inspector_stats_plots = {}
+        self.state.inspector_stats_per_cell = []
+        self.state.inspector_stats_error = ""
+
+    @staticmethod
+    def _resolve_stats_options(
+        boundary_mode: str, n_bins_raw: Any, periodic_hint: bool | None
+    ) -> tuple[bool | None, int]:
+        mode = str(boundary_mode or "auto").strip().lower()
+        if mode == "periodic":
+            periodic_opt: bool | None = True
+        elif mode == "non_periodic":
+            periodic_opt = False
+        else:
+            periodic_opt = periodic_hint
+        try:
+            n_bins = int(n_bins_raw)
+        except (TypeError, ValueError):
+            n_bins = 60
+        if n_bins < 2:
+            raise ValueError("Radial bins must be at least 2.")
+        return periodic_opt, min(n_bins, 400)
+
+    def _studio_cells_source(
+        self,
+    ) -> tuple[
+        list[Cell], list[int], list[int | None], list[str | None], bool | None, str
+    ]:
+        summary = self.state.config_summary or {}
+        periodic_hint = (
+            bool(summary["periodicity"]) if "periodicity" in summary else None
+        )
+        view_mode = str(self.state.studio_view_mode or "final")
+        if self._records:
+            use_init = view_mode == "initial" and all(
+                r.initial_cell is not None for r in self._records
+            )
+            cells = [
+                r.initial_cell if use_init else r.final_cell  # type: ignore[misc]
+                for r in self._records
+            ]
+            indices = [r.index for r in self._records]
+            seeds: list[int | None] = [r.seed for r in self._records]
+            statuses: list[str | None] = [
+                "initial" if use_init else r.optimisation_result.status
+                for r in self._records
+            ]
+            return cells, indices, seeds, statuses, periodic_hint, (
+                "initial" if use_init else "final"
+            )
+        if self._preview_cells:
+            n = len(self._preview_cells)
+            return (
+                list(self._preview_cells),
+                list(range(n)),
+                [None] * n,
+                ["preview"] * n,
+                periodic_hint,
+                "preview",
+            )
+        return [], [], [], [], periodic_hint, "none"
+
+    def _inspector_cells_source(
+        self,
+    ) -> tuple[
+        list[Cell], list[int], list[int | None], list[str | None], bool | None, str
+    ]:
+        if self._inspector_cells:
+            return (
+                [e["cell"] for e in self._inspector_cells],
+                [int(e["index"]) for e in self._inspector_cells],
+                [e.get("seed") for e in self._inspector_cells],
+                [e.get("status") for e in self._inspector_cells],
+                None,
+                str(self.state.inspector_filename or "uploaded"),
+            )
+        if self._inspector_cell is not None:
+            return (
+                [self._inspector_cell],
+                [0],
+                [None],
+                [None],
+                None,
+                str(self.state.inspector_filename or "uploaded"),
+            )
+        return [], [], [], [], None, "none"
+
+    def refresh_studio_statistics(self) -> None:
+        """Compute and populate single-cell or combined RVE statistical metrics for Studio."""
+        cells, indices, seeds, statuses, periodic_hint, source_tag = (
+            self._studio_cells_source()
+        )
+        if not cells:
+            self.state.studio_stats_summary = {}
+            self.state.studio_stats_plots = {}
+            self.state.studio_stats_per_cell = []
+            self.state.studio_stats_error = ""
+            return
+
+        self.state.studio_cell_count = len(cells)
+        scope = str(self.state.studio_stats_scope or "cell")
+        if len(cells) <= 1 and scope == "combined":
+            scope = "cell"
+            self.state.studio_stats_scope = "cell"
+
+        try:
+            periodic_opt, n_bins = self._resolve_stats_options(
+                str(self.state.studio_stats_boundary or "auto"),
+                self.state.studio_stats_bins,
+                periodic_hint,
+            )
+        except ValueError as exc:
+            self.state.studio_stats_error = str(exc)
+            return
+
+        self.state.studio_stats_loading = True
+        self.state.studio_stats_error = ""
+        try:
+            if scope == "combined":
+                cache_key = ("combined", source_tag, len(cells), periodic_opt, n_bins)
+                cached = self._studio_batch_stats_cache.get(cache_key)
+                if cached is None:
+                    cached = compute_ui_batch_statistics(
+                        cells,
+                        periodic=periodic_opt,
+                        n_bins=n_bins,
+                        indices=indices,
+                        seeds=seeds,
+                        statuses=statuses,
+                    )
+                    self._studio_batch_stats_cache[cache_key] = cached
+                _, summary, plots, per_cell_rows = cached
+                self.state.studio_stats_summary = summary
+                self.state.studio_stats_plots = plots
+                self.state.studio_stats_per_cell = per_cell_rows
+            else:
+                idx = int(self.state.selected_cell_idx or 0)
+                if idx < 0 or idx >= len(cells):
+                    idx = 0
+                cache_key = ("cell", source_tag, idx, periodic_opt, n_bins)
+                cached_c = self._studio_cell_stats_cache.get(cache_key)
+                if cached_c is None:
+                    cached_c = compute_ui_cell_statistics(
+                        cells[idx],
+                        periodic=periodic_opt,
+                        n_bins=n_bins,
+                        index=indices[idx],
+                        seed=seeds[idx],
+                        status=statuses[idx],
+                    )
+                    self._studio_cell_stats_cache[cache_key] = cached_c
+                _, summary, plots = cached_c
+                self.state.studio_stats_summary = summary
+                self.state.studio_stats_plots = plots
+                self.state.studio_stats_per_cell = []
+        except Exception as exc:
+            self.state.studio_stats_error = f"Statistics failed: {exc}"
+        finally:
+            self.state.studio_stats_loading = False
+
+    def refresh_inspector_statistics(self) -> None:
+        """Compute and populate single-cell or combined RVE metrics for Cell Inspector."""
+        cells, indices, seeds, statuses, periodic_hint, source_tag = (
+            self._inspector_cells_source()
+        )
+        if not cells:
+            self.state.inspector_stats_summary = {}
+            self.state.inspector_stats_plots = {}
+            self.state.inspector_stats_per_cell = []
+            self.state.inspector_stats_error = ""
+            return
+
+        self.state.inspector_cell_count = len(cells)
+        scope = str(self.state.inspector_stats_scope or "cell")
+        if len(cells) <= 1 and scope == "combined":
+            scope = "cell"
+            self.state.inspector_stats_scope = "cell"
+
+        try:
+            periodic_opt, n_bins = self._resolve_stats_options(
+                str(self.state.inspector_stats_boundary or "auto"),
+                self.state.inspector_stats_bins,
+                periodic_hint,
+            )
+        except ValueError as exc:
+            self.state.inspector_stats_error = str(exc)
+            return
+
+        self.state.inspector_stats_loading = True
+        self.state.inspector_stats_error = ""
+        try:
+            if scope == "combined":
+                cache_key = ("combined", source_tag, len(cells), periodic_opt, n_bins)
+                cached = self._inspector_batch_stats_cache.get(cache_key)
+                if cached is None:
+                    cached = compute_ui_batch_statistics(
+                        cells,
+                        periodic=periodic_opt,
+                        n_bins=n_bins,
+                        indices=indices,
+                        seeds=seeds,
+                        statuses=statuses,
+                    )
+                    self._inspector_batch_stats_cache[cache_key] = cached
+                _, summary, plots, per_cell_rows = cached
+                self.state.inspector_stats_summary = summary
+                self.state.inspector_stats_plots = plots
+                self.state.inspector_stats_per_cell = per_cell_rows
+            else:
+                pos = int(self.state.inspector_selected_cell_idx or 0)
+                if pos < 0 or pos >= len(cells):
+                    pos = 0
+                cache_key = ("cell", source_tag, pos, periodic_opt, n_bins)
+                cached_c = self._inspector_cell_stats_cache.get(cache_key)
+                if cached_c is None:
+                    cached_c = compute_ui_cell_statistics(
+                        cells[pos],
+                        periodic=periodic_opt,
+                        n_bins=n_bins,
+                        index=indices[pos],
+                        seed=seeds[pos],
+                        status=statuses[pos],
+                    )
+                    self._inspector_cell_stats_cache[cache_key] = cached_c
+                _, summary, plots = cached_c
+                self.state.inspector_stats_summary = summary
+                self.state.inspector_stats_plots = plots
+                self.state.inspector_stats_per_cell = []
+        except Exception as exc:
+            self.state.inspector_stats_error = f"Statistics failed: {exc}"
+        finally:
+            self.state.inspector_stats_loading = False
+
+    def select_studio_cell_from_stats(self, pos: int) -> None:
+        """Jump from Combined per-cell table to Selected Cell metrics for ``pos``."""
+        self.state.selected_cell_idx = int(pos)
+        self.state.studio_stats_scope = "cell"
+        self.refresh_studio_view()
+        self.refresh_studio_statistics()
+
+    def select_inspector_cell_from_stats(self, pos: int) -> None:
+        """Jump from Combined per-cell table to Selected Cell metrics for ``pos``."""
+        self.state.inspector_selected_cell_idx = int(pos)
+        self._on_inspector_cell_selected(pos)
+        self.state.inspector_stats_scope = "cell"
+        self.refresh_inspector_statistics()
+
+    @change(
+        "studio_subtab",
+        "studio_stats_scope",
+        "studio_stats_boundary",
+        "studio_stats_bins",
+    )
+    def _on_studio_stats_controls_changed(self, **_kwargs: Any) -> None:
+        if self.state.studio_subtab == "metrics" and (
+            self._records or self._preview_cells
+        ):
+            self.refresh_studio_statistics()
+
+    @change(
+        "inspector_subtab",
+        "inspector_stats_scope",
+        "inspector_stats_boundary",
+        "inspector_stats_bins",
+    )
+    def _on_inspector_stats_controls_changed(self, **_kwargs: Any) -> None:
+        if self.state.inspector_subtab == "metrics" and (
+            self._inspector_cell is not None or self._inspector_cells
+        ):
+            self.refresh_inspector_statistics()
+
     @change(
         "selected_cell_idx",
         "studio_view_mode",
@@ -565,6 +874,10 @@ class KanamApp(TrameApp):
     )
     def _on_studio_geometry_changed(self, **_kwargs: Any) -> None:
         self.refresh_studio_view(reset_camera=True)
+        if self.state.studio_subtab == "metrics" and (
+            self._records or self._preview_cells
+        ):
+            self.refresh_studio_statistics()
 
     @change(
         "studio_periodic_tile",
@@ -605,6 +918,10 @@ class KanamApp(TrameApp):
 
         self._records = []
         self._preview_cells = cells
+        self._clear_studio_stats_cache()
+        self.state.studio_cell_count = len(cells)
+        if len(cells) <= 1:
+            self.state.studio_stats_scope = "cell"
         self.state.studio_view_mode = "final"
         self.state.selected_cell_idx = 0
         self.state.cell_items = [
@@ -620,6 +937,8 @@ class KanamApp(TrameApp):
             f"Initial preview ready ({len(cells)} cell(s))"
         )
         self.refresh_studio_view()
+        if self.state.studio_subtab == "metrics":
+            self.refresh_studio_statistics()
 
     async def run_optimisation(self) -> None:
         """
@@ -641,6 +960,8 @@ class KanamApp(TrameApp):
         self._cancel_event.clear()
         self._records = []
         self._preview_cells = []
+        self._clear_studio_stats_cache()
+        self.state.studio_cell_count = 0
         self.state.is_running = True
         self.state.run_error = ""
         self.state.cell_items = []
@@ -724,6 +1045,9 @@ class KanamApp(TrameApp):
                 _cell_done_cb,
             )
             self._records = records
+            self.state.studio_cell_count = len(records)
+            if len(records) <= 1:
+                self.state.studio_stats_scope = "cell"
             self.state.cell_items = [
                 {
                     "index": r.index,
@@ -743,6 +1067,8 @@ class KanamApp(TrameApp):
                     f"Completed {len(records)} cell(s) in {total_t:.2f}s"
                 )
             self.refresh_studio_view()
+            if self.state.studio_subtab == "metrics":
+                self.refresh_studio_statistics()
         except Exception as exc:
             self.state.run_error = f"Generation failed: {exc}"
             self.state.progress_text = "Error"
@@ -859,6 +1185,78 @@ class KanamApp(TrameApp):
             plot_kwargs=self._current_plot_style(),
         )
 
+    @trigger("export_studio_stats")
+    def export_studio_stats(self, fmt: str) -> bytes:
+        """Export Studio single-cell or combined statistics in ``json``, ``csv``, ``png``, or ``pdf``."""
+        cells, _, _, _, periodic_hint, source_tag = self._studio_cells_source()
+        if not cells:
+            return b""
+        scope = str(self.state.studio_stats_scope or "cell")
+        if len(cells) <= 1 and scope == "combined":
+            scope = "cell"
+        periodic_opt, n_bins = self._resolve_stats_options(
+            str(self.state.studio_stats_boundary or "auto"),
+            self.state.studio_stats_bins,
+            periodic_hint,
+        )
+        if scope == "combined":
+            key = ("combined", source_tag, len(cells), periodic_opt, n_bins)
+            if key not in self._studio_batch_stats_cache:
+                self.refresh_studio_statistics()
+            cached = self._studio_batch_stats_cache.get(key)
+            if cached is None:
+                return b""
+            data, _ = export_statistics_bytes(cached[0], fmt)
+            return data
+
+        idx = int(self.state.selected_cell_idx or 0)
+        if idx < 0 or idx >= len(cells):
+            idx = 0
+        key = ("cell", source_tag, idx, periodic_opt, n_bins)
+        if key not in self._studio_cell_stats_cache:
+            self.refresh_studio_statistics()
+        cached_c = self._studio_cell_stats_cache.get(key)
+        if cached_c is None:
+            return b""
+        data, _ = export_statistics_bytes(cached_c[0], fmt, cell=cells[idx])
+        return data
+
+    @trigger("export_inspector_stats")
+    def export_inspector_stats(self, fmt: str) -> bytes:
+        """Export Cell Inspector single-cell or combined statistics."""
+        cells, _, _, _, periodic_hint, source_tag = self._inspector_cells_source()
+        if not cells:
+            return b""
+        scope = str(self.state.inspector_stats_scope or "cell")
+        if len(cells) <= 1 and scope == "combined":
+            scope = "cell"
+        periodic_opt, n_bins = self._resolve_stats_options(
+            str(self.state.inspector_stats_boundary or "auto"),
+            self.state.inspector_stats_bins,
+            periodic_hint,
+        )
+        if scope == "combined":
+            key = ("combined", source_tag, len(cells), periodic_opt, n_bins)
+            if key not in self._inspector_batch_stats_cache:
+                self.refresh_inspector_statistics()
+            cached = self._inspector_batch_stats_cache.get(key)
+            if cached is None:
+                return b""
+            data, _ = export_statistics_bytes(cached[0], fmt)
+            return data
+
+        pos = int(self.state.inspector_selected_cell_idx or 0)
+        if pos < 0 or pos >= len(cells):
+            pos = 0
+        key = ("cell", source_tag, pos, periodic_opt, n_bins)
+        if key not in self._inspector_cell_stats_cache:
+            self.refresh_inspector_statistics()
+        cached_c = self._inspector_cell_stats_cache.get(key)
+        if cached_c is None:
+            return b""
+        data, _ = export_statistics_bytes(cached_c[0], fmt, cell=cells[pos])
+        return data
+
     # ------------------------------------------------------------------
     # Cell Inspector Logic
     # ------------------------------------------------------------------
@@ -911,6 +1309,10 @@ class KanamApp(TrameApp):
             )
             self._inspector_cells = entries
             self._inspector_cell = entries[0]["cell"]
+            self._clear_inspector_stats_cache()
+            self.state.inspector_cell_count = len(entries)
+            if len(entries) <= 1:
+                self.state.inspector_stats_scope = "cell"
             self.state.inspector_cell_items = [
                 {
                     "title": (
@@ -927,6 +1329,8 @@ class KanamApp(TrameApp):
             self.state.inspector_error = ""
             self.state.has_inspector_cell = True
             self.refresh_inspector_view()
+            if self.state.inspector_subtab == "metrics":
+                self.refresh_inspector_statistics()
         except Exception as exc:
             self.state.inspector_error = f"Failed to load cell: {exc}"
         finally:
@@ -945,6 +1349,11 @@ class KanamApp(TrameApp):
         if 0 <= pos < len(self._inspector_cells):
             self._inspector_cell = self._inspector_cells[pos]["cell"]
             self.refresh_inspector_view()
+            if (
+                self.state.inspector_subtab == "metrics"
+                and self.state.inspector_stats_scope == "cell"
+            ):
+                self.refresh_inspector_statistics()
 
     def _inspector_plot_kwargs(self) -> dict[str, Any]:
         def _parse_color(raw: Any, default: int) -> Any:
@@ -1652,14 +2061,14 @@ class KanamApp(TrameApp):
                         ):
                             v3.VTab("Cell View", value="viewport")
                             v3.VTab(
-                                "Convergence",
-                                value="convergence",
-                                disabled=("!has_records",),
-                            )
-                            v3.VTab(
                                 "Metrics",
                                 value="metrics",
                                 disabled=("!has_studio_result",),
+                            )
+                            v3.VTab(
+                                "Convergence",
+                                value="convergence",
+                                disabled=("!has_records",),
                             )
                         v3.VBtn(
                             "{{ studio_sidebar_collapsed ? 'Show Config' : 'Hide Config' }}",
@@ -1718,9 +2127,12 @@ class KanamApp(TrameApp):
                                 )
 
                     with html.Div(v_show="studio_subtab === 'metrics'"):
-                        self._build_metrics_card(
+                        self._build_statistics_panel(
+                            prefix="studio",
                             metrics_key="studio_metrics",
                             has_solver_key="has_records",
+                            refresh_cb=self.refresh_studio_statistics,
+                            select_cell_cb=self.select_studio_cell_from_stats,
                         )
 
                     self._build_export_bar(
@@ -1833,53 +2245,75 @@ class KanamApp(TrameApp):
                     )
 
                 with v3.VCol(cols="12", lg=("inspector_sidebar_collapsed ? 12 : 8",)):
-                    with html.Div(classes="d-flex align-center justify-space-between mb-2"):
-                        v3.VBtn(
-                            "{{ inspector_sidebar_collapsed ? 'Show Panel' : 'Hide Panel' }}",
-                            size="small",
-                            variant="tonal",
-                            color="secondary",
-                            prepend_icon=(
-                                "inspector_sidebar_collapsed ? 'mdi-dock-left' : 'mdi-arrow-collapse-left'",
-                            ),
-                            click="inspector_sidebar_collapsed = !inspector_sidebar_collapsed",
-                        )
-                        v3.VChip(
-                            "{{ inspector_filename }}",
-                            v_if="inspector_sidebar_collapsed && inspector_filename",
-                            size="small",
-                            variant="tonal",
-                            color="info",
-                        )
+                    with html.Div(classes="d-flex flex-wrap align-center justify-space-between ga-2 mb-2"):
+                        with v3.VTabs(
+                            v_model=("inspector_subtab", "viewport"),
+                            density="compact",
+                            color="primary",
+                        ):
+                            v3.VTab("Cell View", value="viewport")
+                            v3.VTab(
+                                "Metrics",
+                                value="metrics",
+                                disabled=("!has_inspector_cell",),
+                            )
+                        with html.Div(classes="d-flex align-center ga-2"):
+                            v3.VChip(
+                                "{{ inspector_filename }}",
+                                v_if="inspector_sidebar_collapsed && inspector_filename",
+                                size="small",
+                                variant="tonal",
+                                color="info",
+                            )
+                            v3.VBtn(
+                                "{{ inspector_sidebar_collapsed ? 'Show Panel' : 'Hide Panel' }}",
+                                size="small",
+                                variant="tonal",
+                                color="secondary",
+                                prepend_icon=(
+                                    "inspector_sidebar_collapsed ? 'mdi-dock-left' : 'mdi-arrow-collapse-left'",
+                                ),
+                                click="inspector_sidebar_collapsed = !inspector_sidebar_collapsed",
+                            )
 
-                    with html.Div(v_show="dimension_mode === '2D'"):
-                        build_2d_viewport(
-                            image_state_key="inspector_image_url",
-                            tile_state_key="inspector_periodic_tile",
-                            circles_state_key="inspector_contact_circles",
-                            fullscreen_state_key="inspector_fullscreen",
-                            empty_message="Upload a saved .json, .jsonl, .yaml, or .pkl cell file on the left to inspect and re-export it.",
-                            on_render_refresh=self.refresh_inspector_view,
-                        )
+                    with html.Div(v_show="inspector_subtab === 'viewport'"):
+                        with html.Div(v_show="dimension_mode === '2D'"):
+                            build_2d_viewport(
+                                image_state_key="inspector_image_url",
+                                tile_state_key="inspector_periodic_tile",
+                                circles_state_key="inspector_contact_circles",
+                                fullscreen_state_key="inspector_fullscreen",
+                                empty_message="Upload a saved .json, .jsonl, .yaml, or .pkl cell file on the left to inspect and re-export it.",
+                                on_render_refresh=self.refresh_inspector_view,
+                            )
 
-                    with html.Div(v_show="dimension_mode === '3D'"):
-                        self._inspector_3d_view = build_3d_viewport(
-                            plotter=self._inspector_plotter,
-                            tile_state_key="inspector_periodic_tile_3d",
-                            box_state_key="inspector_domain_box_3d",
-                            matrix_state_key="inspector_matrix_3d",
-                            matrix_opacity_state_key="inspector_matrix_opacity_3d",
-                            clip_state_key="inspector_clip_3d",
-                            slice_axis_state_key="inspector_slice_axis_3d",
-                            slice_pos_state_key="inspector_slice_pos_3d",
-                            slice_mode_state_key="inspector_slice_mode_3d",
-                            bg_state_key="inspector_bg_3d",
-                            opacity_state_key="inspector_opacity_3d",
-                            fullscreen_state_key="inspector_fullscreen",
-                            has_scene_key="has_inspector_cell",
-                            extrude_thickness_key="inspector_extrude_thickness",
-                            is_extruded_key="inspector_is_extruded_2d",
-                            on_render_refresh=self.refresh_inspector_view,
+                        with html.Div(v_show="dimension_mode === '3D'"):
+                            self._inspector_3d_view = build_3d_viewport(
+                                plotter=self._inspector_plotter,
+                                tile_state_key="inspector_periodic_tile_3d",
+                                box_state_key="inspector_domain_box_3d",
+                                matrix_state_key="inspector_matrix_3d",
+                                matrix_opacity_state_key="inspector_matrix_opacity_3d",
+                                clip_state_key="inspector_clip_3d",
+                                slice_axis_state_key="inspector_slice_axis_3d",
+                                slice_pos_state_key="inspector_slice_pos_3d",
+                                slice_mode_state_key="inspector_slice_mode_3d",
+                                bg_state_key="inspector_bg_3d",
+                                opacity_state_key="inspector_opacity_3d",
+                                fullscreen_state_key="inspector_fullscreen",
+                                has_scene_key="has_inspector_cell",
+                                extrude_thickness_key="inspector_extrude_thickness",
+                                is_extruded_key="inspector_is_extruded_2d",
+                                on_render_refresh=self.refresh_inspector_view,
+                            )
+
+                    with html.Div(v_show="inspector_subtab === 'metrics'"):
+                        self._build_statistics_panel(
+                            prefix="inspector",
+                            metrics_key="inspector_metrics",
+                            has_solver_key="false",
+                            refresh_cb=self.refresh_inspector_statistics,
+                            select_cell_cb=self.select_inspector_cell_from_stats,
                         )
 
                     self._build_export_bar(
@@ -2750,6 +3184,266 @@ class KanamApp(TrameApp):
                         color="primary",
                         variant="tonal",
                     )
+
+    def _build_statistics_panel(
+        self,
+        *,
+        prefix: str,
+        metrics_key: str,
+        has_solver_key: str,
+        refresh_cb: Any,
+        select_cell_cb: Any,
+    ) -> None:
+        """Build the interactive statistical validation & metrics panel."""
+        scope_key = f"{prefix}_stats_scope"
+        count_key = f"{prefix}_cell_count"
+        boundary_key = f"{prefix}_stats_boundary"
+        bins_key = f"{prefix}_stats_bins"
+        loading_key = f"{prefix}_stats_loading"
+        err_key = f"{prefix}_stats_error"
+        sum_key = f"{prefix}_stats_summary"
+        plots_key = f"{prefix}_stats_plots"
+        per_cell_key = f"{prefix}_stats_per_cell"
+        trigger_name = f"export_{prefix}_stats"
+        fname_prefix_js = (
+            f"({scope_key} === 'combined' ? 'combined_' + {count_key} + '_rves_stats' : 'cell_stats')"
+        )
+
+        # Controls & Export bar
+        with v3.VCard(variant="outlined", classes="mb-3"):
+            with v3.VCardText(classes="py-2 px-3"):
+                with v3.VRow(align="center", dense=True):
+                    with v3.VCol(cols="auto"):
+                        with v3.VBtnToggle(
+                            v_model=(scope_key, "cell"),
+                            mandatory=True,
+                            density="compact",
+                            color="primary",
+                            variant="outlined",
+                        ):
+                            v3.VBtn(
+                                "Selected Cell",
+                                value="cell",
+                                size="small",
+                                prepend_icon="mdi-cube-outline",
+                            )
+                            v3.VBtn(
+                                f"Combined ({{{{ {count_key} }}}} RVEs)",
+                                value="combined",
+                                size="small",
+                                prepend_icon="mdi-chart-box-outline",
+                                disabled=(f"{count_key} <= 1",),
+                            )
+
+                    with v3.VCol(cols="auto"):
+                        v3.VSelect(
+                            v_model=(boundary_key, "auto"),
+                            items=(
+                                [
+                                    {"title": "Boundary: Auto", "value": "auto"},
+                                    {"title": "Periodic", "value": "periodic"},
+                                    {"title": "Non-Periodic", "value": "non_periodic"},
+                                ],
+                            ),
+                            item_title="title",
+                            item_value="value",
+                            variant="outlined",
+                            density="compact",
+                            hide_details=True,
+                            style="width: 155px;",
+                        )
+
+                    with v3.VCol(cols="auto"):
+                        v3.VTextField(
+                            v_model=(bins_key, 60),
+                            label="Radial Bins",
+                            type="number",
+                            min=10,
+                            max=200,
+                            variant="outlined",
+                            density="compact",
+                            hide_details=True,
+                            style="width: 110px;",
+                        )
+
+                    with v3.VCol(cols="auto"):
+                        v3.VBtn(
+                            icon="mdi-refresh",
+                            size="small",
+                            variant="text",
+                            click=refresh_cb,
+                            title="Recompute Statistical Metrics",
+                        )
+
+                    v3.VSpacer()
+
+                    with v3.VCol(cols="auto", classes="d-flex flex-wrap ga-1"):
+                        for label, fmt, mime in (
+                            ("JSON", "json", "application/json"),
+                            ("CSV", "csv", "text/csv"),
+                            ("Plots PNG", "png", "image/png"),
+                            ("Plots PDF", "pdf", "application/pdf"),
+                        ):
+                            v3.VBtn(
+                                label,
+                                size="small",
+                                variant="tonal",
+                                color="primary" if fmt in ("png", "pdf") else "secondary",
+                                click=(
+                                    f"utils.download({fname_prefix_js} + '.{fmt}', "
+                                    f"trigger('{trigger_name}', ['{fmt}']), '{mime}')"
+                                ),
+                            )
+
+        v3.VProgressLinear(
+            v_if=loading_key,
+            indeterminate=True,
+            color="primary",
+            height=4,
+            classes="mb-3",
+        )
+        v3.VAlert(
+            v_if=err_key,
+            type="error",
+            variant="tonal",
+            density="compact",
+            text=(err_key,),
+            classes="mb-3",
+        )
+
+        # KPI Summary Strip
+        with v3.VRow(v_if=f"{sum_key}.voronoi_label", dense=True, classes="mb-3"):
+            kpis = [
+                (
+                    f"{{{{ {sum_key}.voronoi_label }}}}",
+                    f"{{{{ {sum_key}.voronoi_cv_str }}}}",
+                    f"{sum_key}.scope === 'combined' ? ('Pooled CV: ' + {sum_key}.voronoi_pooled_str) : ({sum_key}.periodic_label + ' · ' + {sum_key}.dimension + 'D')",
+                ),
+                (
+                    "NND1 / R (Mean ± SD)",
+                    f"{{{{ {sum_key}.nnd1_str }}}}",
+                    f"'NND2 / R: ' + {sum_key}.nnd2_str",
+                ),
+                (
+                    "Orientation vs CSR",
+                    f"{{{{ {sum_key}.orientation_str }}}}",
+                    "'KS test (high p = isotropic)'",
+                ),
+                (
+                    "RDF G(r) & Ripley L(r)/R",
+                    f"{{{{ 'Tail G: ' + {sum_key}.g_tail_str }}}}",
+                    f"'Peak: ' + {sum_key}.g_peak_str + ' · Tail L/R: ' + {sum_key}.l_tail_str",
+                ),
+                (
+                    "Packing & Shape",
+                    f"{{{{ 'VF: ' + {sum_key}.realized_vf_str }}}}",
+                    f"'R: ' + {sum_key}.ref_radius_str + ' · Gap: ' + {sum_key}.min_gap_str + ' · Ov: ' + {sum_key}.overlaps_str",
+                ),
+            ]
+            for title_expr, value_expr, sub_expr in kpis:
+                with v3.VCol(cols="12", sm="6", md="4"):
+                    with v3.VCard(variant="outlined", classes="fill-height"):
+                        with v3.VCardText(classes="py-2 px-3"):
+                            html.Div(
+                                title_expr,
+                                classes="text-caption font-weight-bold text-medium-emphasis",
+                            )
+                            html.Div(
+                                value_expr,
+                                classes="text-subtitle-1 font-weight-bold text-primary my-1",
+                            )
+                            html.Div(
+                                "{{ " + sub_expr + " }}",
+                                classes="text-caption text-medium-emphasis",
+                            )
+
+        # Statistical Figures Grid
+        with v3.VRow(
+            v_if=f"{plots_key}.voronoi || {plots_key}.nnd",
+            dense=True,
+            classes="mb-3",
+        ):
+            plot_cards = [
+                ("Voronoi Spatial Homogeneity", f"{plots_key}.voronoi"),
+                ("Nearest Neighbour Distance PDF (NND1 & NND2)", f"{plots_key}.nnd"),
+                ("Nearest Neighbour Orientation CDF vs CSR", f"{plots_key}.orientation"),
+                ("Residual Ripley's K Function L(r) / R", f"{plots_key}.ripley"),
+                ("Radial Distribution Function G(r)", f"{plots_key}.rdf"),
+            ]
+            for card_title, src_key in plot_cards:
+                with v3.VCol(v_if=src_key, cols="12", md="6"):
+                    with v3.VCard(variant="outlined", classes="fill-height"):
+                        v3.VCardTitle(
+                            card_title,
+                            classes="text-subtitle-2 font-weight-bold py-2 px-3",
+                        )
+                        v3.VDivider()
+                        with v3.VCardText(classes="pa-2 d-flex justify-center bg-white"):
+                            html.Img(
+                                src=(src_key,),
+                                style="max-width: 100%; height: auto; object-fit: contain;",
+                            )
+
+        # Selected Cell detailed metadata / solver card
+        with html.Div(v_if=f"{scope_key} === 'cell'"):
+            self._build_metrics_card(
+                metrics_key=metrics_key,
+                has_solver_key=has_solver_key,
+            )
+
+        # Combined Mode: Per-Cell Breakdown Table
+        with v3.VCard(
+            v_if=f"{scope_key} === 'combined' && {per_cell_key}.length > 0",
+            variant="outlined",
+            classes="mb-3",
+        ):
+            v3.VCardTitle(
+                "Per-Cell Statistical Breakdown",
+                classes="text-subtitle-1 font-weight-bold",
+            )
+            with v3.VCardText(classes="pa-0"):
+                with v3.VTable(density="compact"):
+                    with html.Thead():
+                        with html.Tr():
+                            for col_label in (
+                                "Cell",
+                                "Seed",
+                                "N",
+                                "VF",
+                                "Ref R",
+                                "Voronoi CV",
+                                "NND1 / R",
+                                "NND2 / R",
+                                "Theta KS p",
+                                "Tail G(r)",
+                                "Min Gap",
+                                "",
+                            ):
+                                html.Th(col_label, classes="text-caption font-weight-bold")
+                    with html.Tbody():
+                        with html.Tr(
+                            v_for=f"row in {per_cell_key}",
+                            key=("row.pos",),
+                        ):
+                            html.Td("{{ row.index }}")
+                            html.Td("{{ row.seed }}")
+                            html.Td("{{ row.num_primary }}")
+                            html.Td("{{ row.realized_vf }}")
+                            html.Td("{{ row.reference_radius }}")
+                            html.Td("{{ row.voronoi_cv }}")
+                            html.Td("{{ row.nnd1_norm_mean }}")
+                            html.Td("{{ row.nnd2_norm_mean }}")
+                            html.Td("{{ row.theta_ks_pvalue }}")
+                            html.Td("{{ row.g_tail_mean }}")
+                            html.Td("{{ row.min_surface_gap }}")
+                            with html.Td():
+                                v3.VBtn(
+                                    "Inspect",
+                                    size="x-small",
+                                    variant="text",
+                                    color="primary",
+                                    click=(select_cell_cb, "[row.pos]"),
+                                )
 
 
 def create_app(server: Any = None) -> KanamApp:

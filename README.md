@@ -6,7 +6,7 @@
 [![codecov](https://codecov.io/gh/338rajesh/kanam/graph/badge.svg)](https://codecov.io/gh/338rajesh/kanam)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![PyPI Version](https://img.shields.io/pypi/v/kanam.svg?logo=pypi&logoColor=white)](https://pypi.org/project/kanam/)
-	[![Downloads](https://img.shields.io/pypi/dm/kanam.svg)](https://pypi.org/project/kanam/)
+ [![Downloads](https://img.shields.io/pypi/dm/kanam.svg)](https://pypi.org/project/kanam/)
 
 A high-performance Python package for generating 2D and 3D Representative Volume Elements (RVE) and unit cells containing geometric inclusions following specified size, orientation, and spatial distributions.
 
@@ -34,6 +34,7 @@ Sample generated **3D** periodic spherical RVE with $30\%$ volume fraction (clip
 Run a single script that provisions Python 3.14 + a self-contained environment (via `uv`) inside any chosen folder and creates direct browser UI & CLI launchers:
 
 * **Linux / macOS:**
+
   ```bash
   # Install (prompts for directory if --dir is omitted; defaults to ~/kanam-studio)
   bash scripts/install.sh --dir ~/kanam-studio
@@ -47,7 +48,9 @@ Run a single script that provisions Python 3.14 + a self-contained environment (
   # Uninstall cleanly (verifies the .kanam-install marker before removing)
   bash scripts/install.sh --dir ~/kanam-studio --uninstall
   ```
+
 * **Windows (PowerShell):**
+
   ```powershell
   # Install
   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio"
@@ -60,7 +63,7 @@ Run a single script that provisions Python 3.14 + a self-contained environment (
   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio" -Uninstall
   ```
 
-*(Because everything lives inside the chosen directory, deleting that folder manually also removes the installation completely without affecting any system Python.)*
+> Because everything lives inside the chosen directory, deleting that folder manually also removes the installation completely without affecting any system Python.
 
 ### Option B: Standard `pip` or `uv`
 
@@ -130,28 +133,27 @@ final_cell.plot(
 
 ## Key Features
 
-- **2D & 3D Geometric Inclusions**:
-  - 2D: Built-in `Circle` and `Ellipse` (via `gbox`), plus arbitrary user-defined `gbox.Shape2D` subclasses.
-  - 3D: Built-in `Sphere` and extensible `kanam.Shape3D` subclasses inside `cuboid` domains.
-  - Constant or statistical parameter distributions via `scipy.stats` (including `scale=0.0` for monodisperse cases).
-- **High-Performance Overlap Optimization**:
-  - Vectorized broad-phase queries with `scipy.spatial.cKDTree` and exact analytical gradients (`5dof` default for spheres and axisymmetric inclusions along local $Z$, or `6dof` full Euler XYZ kinematics for arbitrary non-axisymmetric shapes).
-  - Non-Monotone Spectral Projected Gradient (`nmspg`) optimization engine for fast, robust overlap resolution in 2D (8-neighbor PBC) and 3D (26-neighbor PBC).
-- **Advanced Spatial Initialization**:
-  - Spatial point initialization with `uniform` random sampling, **Latin Hypercube Sampling (`lhs`)**, or **Sobol low-discrepancy sequences (`sobol`)** via `scipy.stats.qmc`.
-- **Exact Volume Fraction Bounds**:
-  - Option to dynamically scale domain bounds (`packing.adjust_bounds_to_exact_vf`) to achieve exact target volume fractions.
-- **Interactive Web Studio (`kanam-ui`) & PyVista 3D Viewing**:
-  - Launch a Trame + Vuetify 3 browser studio for live YAML validation, 2D/3D presets, real-time NM-SPG progress/cancellation, interactive PyVista 3D rendering, **2D-to-3D extrusion with custom thickness**, and single/ZIP exports.
-- **Config-Driven Multi-Format Export**:
-  - Raster/vector images: `.png`, `.jpg`, `.pdf` with customizable dimensions, DPI, background, and facecolor (Matplotlib for 2D, PyVista off-screen for 3D).
-  - 3D meshes: `.vtk`, `.vtu`, and `.stl` (from 3D cells or extruded 2D cells).
-  - Cell serialization: `.json`, `.yaml`, `.pkl`, and `.npz` with lossless round-trip saving and loading (`Cell.save()` / `Cell.load()`).
-  - Raw microstructure arrays: `.npy` binary arrays ready for machine learning and finite element pipelines.
-  - Diagnostic convergence curves: Automatically plots objective function and gradient norm histories.
-- **Built-in Profiling Suite**:
-  - Profile runs anytime with `--profile` to pinpoint hotspots in execution time and memory. Compatible with [SnakeViz](https://jiffyclub.github.io/snakeviz/).
-
+* **2D & 3D Geometric Inclusions**:
+  * 2D: Built-in `Circle` and `Ellipse` (via `gbox`), plus arbitrary user-defined `gbox.Shape2D` subclasses.
+  * 3D: Built-in `Sphere` and extensible `kanam.Shape3D` subclasses inside `cuboid` domains.
+  * Constant or statistical parameter distributions via `scipy.stats` (including `scale=0.0` for monodisperse cases).
+* **High-Performance Overlap Optimization**:
+  * Vectorized broad-phase queries with `scipy.spatial.cKDTree` and exact analytical gradients (`5dof` default for spheres and axisymmetric inclusions along local $Z$, or `6dof` full Euler XYZ kinematics for arbitrary non-axisymmetric shapes).
+  * Non-Monotone Spectral Projected Gradient (`nmspg`) optimization engine for fast, robust overlap resolution in 2D (8-neighbor PBC) and 3D (26-neighbor PBC).
+* **Advanced Spatial Initialization**:
+  * Spatial point initialization with `uniform` random sampling, **Latin Hypercube Sampling (`lhs`)**, or **Sobol low-discrepancy sequences (`sobol`)** via `scipy.stats.qmc`.
+* **Exact Volume Fraction Bounds**:
+  * Option to dynamically scale domain bounds (`packing.adjust_bounds_to_exact_vf`) to achieve exact target volume fractions.
+* **Interactive Web Studio (`kanam-ui`) & PyVista 3D Viewing**:
+  * Launch a Trame + Vuetify 3 browser studio for live YAML validation, 2D/3D presets, real-time NM-SPG progress/cancellation, interactive PyVista 3D rendering, **2D-to-3D extrusion with custom thickness**, and single/ZIP exports.
+* **Config-Driven Multi-Format Export**:
+  * Raster/vector images: `.png`, `.jpg`, `.pdf` with customizable dimensions, DPI, background, and facecolor (Matplotlib for 2D, PyVista off-screen for 3D).
+  * 3D meshes: `.vtk`, `.vtu`, and `.stl` (from 3D cells or extruded 2D cells).
+  * Cell serialization: `.json`, `.yaml`, `.pkl`, and `.npz` with lossless round-trip saving and loading (`Cell.save()` / `Cell.load()`).
+  * Raw microstructure arrays: `.npy` binary arrays ready for machine learning and finite element pipelines.
+  * Diagnostic convergence curves: Automatically plots objective function and gradient norm histories.
+* **Built-in Profiling Suite**:
+  * Profile runs anytime with `--profile` to pinpoint hotspots in execution time and memory. Compatible with [SnakeViz](https://jiffyclub.github.io/snakeviz/).
 
 ---
 
@@ -225,11 +227,12 @@ Kanam supports user-defined shapes beyond the built-in `Circle` and `Ellipse` fr
 ### 1. Defining a Custom Shape
 
 A custom shape needs:
-- `from_params(position_params, size_params)`: Factory method for spatial sampling.
-- `union_of_circles() -> gb.CirclesArray`: Multi-circle decomposition used by the SPG overlap optimizer.
-- `bounding_box`: Rectangular bounds for broadphase culling & periodic boundary copying.
-- `area` and `clone()`: Area calculation and deep copy.
-- **Plotting**: Either `to_patch()` returning a Matplotlib `Patch` (e.g. `Rectangle`, `PathPatch`) or `boundary_points()` returning an $(N, 2)$ array of boundary coordinates (rendered cleanly as a closed `Polygon`).
+
+* `from_params(position_params, size_params)`: Factory method for spatial sampling.
+* `union_of_circles() -> gb.CirclesArray`: Multi-circle decomposition used by the SPG overlap optimizer.
+* `bounding_box`: Rectangular bounds for broadphase culling & periodic boundary copying.
+* `area` and `clone()`: Area calculation and deep copy.
+* **Plotting**: Either `to_patch()` returning a Matplotlib `Patch` (e.g. `Rectangle`, `PathPatch`) or `boundary_points()` returning an $(N, 2)$ array of boundary coordinates (rendered cleanly as a closed `Polygon`).
 
 ```python
 import numpy as np
@@ -296,17 +299,21 @@ kanam-ui
 
 ### UI Screenshots
 
-**Home — Feature Overview & Quick-Start Presets**
+**Home — Feature Overview & Quick-Start Presets:**
 
-![Kanam Studio Home](docs/_static/ui/HomeSF.png)
+![Kanam Studio Home](docs/_static/ui/KanamUIHome.png)
 
-**Generate Studio — Live YAML Editor & Interactive 3D PyVista Viewport**
+**Generate Studio — Live YAML Editor & Interactive 2D PyVista Viewport:**
 
-![Kanam Generate Studio](docs/_static/ui/GenerationSF.png)
+![Kanam Generate Studio](docs/_static/ui/KanamUI2DView.png.png)
 
-**Cell Inspector — Saved RVE Metrics, Planar Slicing & Mesh Export**
+**Generate Studio — Live YAML Editor & Interactive 3D PyVista Viewport:**
 
-![Kanam Cell Inspector](docs/_static/ui/InspectorSF.png)
+![Kanam Generate Studio](docs/_static/ui/KanamUI3DView.png.png)
+
+**Cell Inspector — Saved RVE Metrics, Planar Slicing & Mesh Export:**
+
+![Kanam Cell Inspector](docs/_static/ui/KanamUICellInspector.png)
 
 ---
 
@@ -335,10 +342,11 @@ shapes:
 ## Architecture
 
 A **Cell** consists of:
-- **Domain**: Spatial boundary (`CellDomain2D` with `Bounds2DRectangular` or `CellDomain3D` with `Bounds3DCuboid`).
-- **Inclusions**: Collection of shapes (`Inclusions2D` containing `gb.Shape2D` objects or `Inclusions3D` containing `Shape3D` objects).
-  - **Positional parameters**: Centroid $(x, y)$ and orientation $\theta$ in 2D; $(x, y, z)$ with `5dof` $(\theta, \phi)$ (default) or `6dof` Euler XYZ $(r_x, r_y, r_z)$ in 3D.
-  - **Size parameters**: Radius, semi-major/minor lengths, etc. Defined either as fixed numbers or `scipy.stats` distributions (`norm`, `uniform`, `lognorm`, including `scale=0.0` for constant sampling).
+
+* **Domain**: Spatial boundary (`CellDomain2D` with `Bounds2DRectangular` or `CellDomain3D` with `Bounds3DCuboid`).
+* **Inclusions**: Collection of shapes (`Inclusions2D` containing `gb.Shape2D` objects or `Inclusions3D` containing `Shape3D` objects).
+  * **Positional parameters**: Centroid $(x, y)$ and orientation $\theta$ in 2D; $(x, y, z)$ with `5dof` $(\theta, \phi)$ (default) or `6dof` Euler XYZ $(r_x, r_y, r_z)$ in 3D.
+  * **Size parameters**: Radius, semi-major/minor lengths, etc. Defined either as fixed numbers or `scipy.stats` distributions (`norm`, `uniform`, `lognorm`, including `scale=0.0` for constant sampling).
 
 ---
 

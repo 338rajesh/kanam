@@ -776,3 +776,108 @@ def test_ui_batch_export_tab_inspect_preview_and_run(tmp_path):
 
 
 
+def test_ui_statistics_metrics_tabs_single_and_combined():
+    import json
+
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from kanam.ui.app import create_app
+
+    server = get_server(name="test_ui_stats_tabs", client_type="vue3")
+    app = create_app(server=server)
+    html_str = app.ui.html
+    assert "html-error" not in html_str
+    assert "studio_subtab" in html_str
+    assert "inspector_subtab" in html_str
+    assert "Voronoi Spatial Homogeneity" in html_str
+    assert "Radial Distribution Function G(r)" in html_str
+
+    # 1) Generate Studio: 2-cell multiphase preset -> Selected Cell & Combined metrics
+    app.load_preset("periodic_multiphase", go_to_studio=True)
+    asyncio.run(app.run_optimisation())
+    assert app.state.studio_cell_count == 2
+
+    # Switch to Metrics tab (adjacent to Cell View)
+    app.state.studio_subtab = "metrics"
+    app.refresh_studio_statistics()
+    assert app.state.studio_stats_error == ""
+    assert app.state.studio_stats_summary["scope"] == "cell"
+    assert app.state.studio_stats_summary["dimension"] == 2
+    assert set(app.state.studio_stats_plots.keys()) == {
+        "voronoi",
+        "nnd",
+        "orientation",
+        "ripley",
+        "rdf",
+    }
+    assert all(
+        url.startswith("data:image/png;base64,")
+        for url in app.state.studio_stats_plots.values()
+    )
+
+    # Export single-cell stats JSON & PNG
+    single_json = json.loads(app.export_studio_stats("json").decode("utf-8"))
+    assert single_json["scope"] == "cell"
+    assert app.export_studio_stats("png").startswith(b"\x89PNG")
+
+    # Switch to Combined (2 RVEs)
+    app.state.studio_stats_scope = "combined"
+    app.refresh_studio_statistics()
+    assert app.state.studio_stats_summary["scope"] == "combined"
+    assert app.state.studio_stats_summary["num_cells"] == 2
+    assert len(app.state.studio_stats_per_cell) == 2
+
+    comb_json = json.loads(app.export_studio_stats("json").decode("utf-8"))
+    assert comb_json["scope"] == "combined"
+    assert len(comb_json["per_cell"]) == 2
+    comb_csv = app.export_studio_stats("csv").decode("utf-8")
+    assert "voronoi_cv" in comb_csv
+    assert app.export_studio_stats("pdf").startswith(b"%PDF")
+
+    # Jump to Cell 1 from Combined per-cell breakdown
+    app.select_studio_cell_from_stats(1)
+    assert app.state.selected_cell_idx == 1
+    assert app.state.studio_stats_scope == "cell"
+    assert app.state.studio_stats_summary["raw"]["index"] == 1
+
+    # 2) Cell Inspector: upload bundled batch.jsonl -> Selected Cell & Combined metrics
+    zip_bytes = app.export_studio_zip()
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        j0 = json.loads(zf.read("final_0.json").decode("utf-8"))
+        j1 = json.loads(zf.read("final_1.json").decode("utf-8"))
+        jsonl_bytes = "\n".join(
+            [
+                json.dumps({"index": 0, "seed": 5, "status": "success", "cell": j0}),
+                json.dumps({"index": 1, "seed": 6, "status": "success", "cell": j1}),
+            ]
+        ).encode("utf-8")
+
+    app._on_inspector_cell_uploaded({"name": "batch.jsonl", "content": jsonl_bytes})
+    assert app.state.inspector_cell_count == 2
+    app.state.inspector_subtab = "metrics"
+    app.refresh_inspector_statistics()
+    assert app.state.inspector_stats_error == ""
+    assert app.state.inspector_stats_summary["scope"] == "cell"
+
+    app.state.inspector_stats_scope = "combined"
+    app.refresh_inspector_statistics()
+    assert app.state.inspector_stats_summary["scope"] == "combined"
+    assert app.state.inspector_stats_summary["num_cells"] == 2
+    assert len(app.state.inspector_stats_per_cell) == 2
+    assert app.export_inspector_stats("png").startswith(b"\x89PNG")
+
+    app.select_inspector_cell_from_stats(1)
+    assert app.state.inspector_selected_cell_idx == 1
+    assert app.state.inspector_stats_scope == "cell"
+
+    # 3) 3D preset preview -> Metrics tab renders 3D Voronoi + theta/phi orientation
+    app.load_preset("periodic_spheres_3d", go_to_studio=True)
+    app.preview_initial()
+    app.state.studio_subtab = "metrics"
+    app.refresh_studio_statistics()
+    assert app.state.studio_stats_error == ""
+    assert app.state.studio_stats_summary["dimension"] == 3
+    assert app.state.studio_stats_summary["voronoi_label"] == "c_vv (Voronoi)"
+    assert app.state.studio_stats_plots["orientation"].startswith("data:image/png;base64,")

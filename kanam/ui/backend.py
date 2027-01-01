@@ -41,8 +41,19 @@ from ..optim import OptimisationResult
 from ..plotter import CellPlotter3D
 from ..registry import ShapeRegistry
 from ..shapes_3d import Bounds3DCuboid
+from ..stats import (
+    BatchStatistics,
+    CellStatistics,
+    compute_batch_statistics,
+    compute_cell_statistics,
+    plot_batch_statistics,
+    plot_cell_statistics,
+    render_individual_stat_plots,
+    statistics_to_csv_bytes,
+)
 
 MIME_TYPES: dict[str, str] = {
+    "csv": "text/csv",
     "png": "image/png",
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
@@ -744,6 +755,231 @@ def compute_cell_metrics(
             }
         )
     return metrics
+
+
+def _fmt_stat(val: float | None, fmt_spec: str = ".4f") -> str:
+    """Format an optional finite float for UI display cards."""
+    if val is None or not np.isfinite(val):
+        return "N/A"
+    return format(float(val), fmt_spec)
+
+
+def format_ui_statistics_summary(
+    stats_obj: CellStatistics | BatchStatistics,
+) -> dict[str, Any]:
+    """
+    Build formatted KPI summary fields for either single-cell or combined RVE metrics.
+    """
+    s = stats_obj.summary_dict()
+    if isinstance(stats_obj, CellStatistics):
+        cv_label = "c_va (Voronoi)" if stats_obj.dimension == 2 else "c_vv (Voronoi)"
+        vor_cv_str = _fmt_stat(s["voronoi_cv"])
+        nnd1_str = (
+            f"{_fmt_stat(s['nnd1_norm_mean'], '.3f')} ± {_fmt_stat(s['nnd1_norm_std'], '.3f')}"
+            if s["nnd1_norm_mean"] is not None
+            else "N/A"
+        )
+        nnd2_str = (
+            f"{_fmt_stat(s['nnd2_norm_mean'], '.3f')} ± {_fmt_stat(s['nnd2_norm_std'], '.3f')}"
+            if s["nnd2_norm_mean"] is not None
+            else "N/A"
+        )
+        ori_str = f"D={_fmt_stat(s['theta_ks_stat'], '.3f')} (p={_fmt_stat(s['theta_ks_pvalue'], '.3f')})"
+        if s["phi_ks_pvalue"] is not None:
+            ori_str += f" | phi p={_fmt_stat(s['phi_ks_pvalue'], '.3f')}"
+        return {
+            "scope": "cell",
+            "dimension": stats_obj.dimension,
+            "periodic_label": "Periodic" if stats_obj.periodic else "Non-periodic",
+            "num_cells": 1,
+            "voronoi_label": cv_label,
+            "voronoi_cv_str": vor_cv_str,
+            "nnd1_str": nnd1_str,
+            "nnd2_str": nnd2_str,
+            "orientation_str": ori_str,
+            "g_peak_str": (
+                f"{_fmt_stat(s['g_peak'], '.2f')} @ r/R={_fmt_stat(s['g_peak_r_norm'], '.2f')}"
+                if s["g_peak"] is not None
+                else "N/A"
+            ),
+            "g_tail_str": _fmt_stat(s["g_tail_mean"], ".3f"),
+            "l_tail_str": _fmt_stat(s["l_tail_mean_norm"], ".4f"),
+            "realized_vf_str": _fmt_stat(s["realized_vf"], ".4f"),
+            "ref_radius_str": _fmt_stat(s["reference_radius"], ".4f"),
+            "min_gap_str": _fmt_stat(s["min_surface_gap"], ".4f"),
+            "overlaps_str": str(s["overlap_pair_count"]),
+            "shape_factor_str": _fmt_stat(s["shape_factor_mean"], ".4f"),
+            "raw": s,
+        }
+
+    cv_label = "Mean c_va (Voronoi)" if stats_obj.dimension == 2 else "Mean c_vv (Voronoi)"
+    vor_cv_str = (
+        f"{_fmt_stat(s['voronoi_cv_mean'])} ± {_fmt_stat(s['voronoi_cv_std'])}"
+        if s["voronoi_cv_mean"] is not None
+        else "N/A"
+    )
+    nnd1_str = (
+        f"{_fmt_stat(s['nnd1_norm_mean'], '.3f')} ± {_fmt_stat(s['nnd1_norm_std'], '.3f')}"
+        if s["nnd1_norm_mean"] is not None
+        else "N/A"
+    )
+    nnd2_str = (
+        f"{_fmt_stat(s['nnd2_norm_mean'], '.3f')} ± {_fmt_stat(s['nnd2_norm_std'], '.3f')}"
+        if s["nnd2_norm_mean"] is not None
+        else "N/A"
+    )
+    ori_str = f"D={_fmt_stat(s['theta_ks_stat'], '.3f')} (p={_fmt_stat(s['theta_ks_pvalue'], '.3f')})"
+    if s["phi_ks_pvalue"] is not None:
+        ori_str += f" | phi p={_fmt_stat(s['phi_ks_pvalue'], '.3f')}"
+    return {
+        "scope": "combined",
+        "dimension": stats_obj.dimension,
+        "periodic_label": "Periodic" if stats_obj.periodic else "Non-periodic",
+        "num_cells": stats_obj.num_cells,
+        "voronoi_label": cv_label,
+        "voronoi_cv_str": vor_cv_str,
+        "voronoi_pooled_str": _fmt_stat(s["voronoi_pooled_cv"]),
+        "nnd1_str": nnd1_str,
+        "nnd2_str": nnd2_str,
+        "orientation_str": ori_str,
+        "g_peak_str": (
+            f"{_fmt_stat(s['g_peak'], '.2f')} @ r/R={_fmt_stat(s['g_peak_r_norm'], '.2f')}"
+            if s["g_peak"] is not None
+            else "N/A"
+        ),
+        "g_tail_str": _fmt_stat(s["g_tail_mean"], ".3f"),
+        "l_tail_str": _fmt_stat(s["l_tail_mean_norm"], ".4f"),
+        "realized_vf_str": f"{_fmt_stat(s['realized_vf_mean'], '.4f')} ± {_fmt_stat(s['realized_vf_std'], '.4f')}",
+        "ref_radius_str": f"{_fmt_stat(s['reference_radius_mean'], '.4f')} ± {_fmt_stat(s['reference_radius_std'], '.4f')}",
+        "min_gap_str": _fmt_stat(s["min_surface_gap_min"], ".4f"),
+        "overlaps_str": f"{s['cells_with_overlaps']} cell(s)",
+        "shape_factor_str": _fmt_stat(s["shape_factor_mean"], ".4f"),
+        "raw": s,
+    }
+
+
+def _format_per_cell_table_rows(
+    batch_stats: BatchStatistics,
+) -> list[dict[str, Any]]:
+    """Build display-ready per-cell summary rows for UI tables."""
+    rows: list[dict[str, Any]] = []
+    for pos, r in enumerate(batch_stats.per_cell_summaries):
+        rows.append(
+            {
+                "pos": pos,
+                "index": r.get("index", pos),
+                "seed": r.get("seed") if r.get("seed") is not None else "-",
+                "num_primary": r.get("num_primary", 0),
+                "realized_vf": _fmt_stat(r.get("realized_vf"), ".4f"),
+                "reference_radius": _fmt_stat(r.get("reference_radius"), ".4f"),
+                "voronoi_cv": _fmt_stat(r.get("voronoi_cv"), ".4f"),
+                "nnd1_norm_mean": _fmt_stat(r.get("nnd1_norm_mean"), ".3f"),
+                "nnd2_norm_mean": _fmt_stat(r.get("nnd2_norm_mean"), ".3f"),
+                "theta_ks_pvalue": _fmt_stat(r.get("theta_ks_pvalue"), ".3f"),
+                "g_tail_mean": _fmt_stat(r.get("g_tail_mean"), ".3f"),
+                "min_surface_gap": _fmt_stat(r.get("min_surface_gap"), ".4f"),
+            }
+        )
+    return rows
+
+
+def compute_ui_cell_statistics(
+    cell: Cell,
+    *,
+    periodic: bool | None = None,
+    r_max: float | None = None,
+    n_bins: int = 60,
+    index: int | None = None,
+    seed: int | None = None,
+    status: str | None = None,
+    dpi: int = 130,
+) -> tuple[CellStatistics, dict[str, Any], dict[str, str]]:
+    """
+    Compute single-cell statistical metrics and render PNG plot data URLs for the UI.
+    """
+    stats_obj = compute_cell_statistics(
+        cell,
+        periodic=periodic,
+        r_max=r_max,
+        n_bins=n_bins,
+        include_voronoi_polygons=(cell.dimension == 2),
+        index=index,
+        seed=seed,
+        status=status,
+    )
+    raw_plots = render_individual_stat_plots(stats_obj, cell=cell, dpi=dpi)
+    plot_urls = {k: bytes_to_data_url(v) for k, v in raw_plots.items()}
+    summary = format_ui_statistics_summary(stats_obj)
+    return stats_obj, summary, plot_urls
+
+
+def compute_ui_batch_statistics(
+    cells: Sequence[Cell],
+    *,
+    periodic: bool | None = None,
+    r_max: float | None = None,
+    n_bins: int = 60,
+    indices: Sequence[int] | None = None,
+    seeds: Sequence[int | None] | None = None,
+    statuses: Sequence[str | None] | None = None,
+    dpi: int = 130,
+) -> tuple[BatchStatistics, dict[str, Any], dict[str, str], list[dict[str, Any]]]:
+    """
+    Compute combined multi-RVE statistical metrics and plot data URLs for the UI.
+    """
+    batch_stats = compute_batch_statistics(
+        cells,
+        periodic=periodic,
+        r_max=r_max,
+        n_bins=n_bins,
+        indices=indices,
+        seeds=seeds,
+        statuses=statuses,
+        store_per_cell=True,
+    )
+    raw_plots = render_individual_stat_plots(batch_stats, cell=None, dpi=dpi)
+    plot_urls = {k: bytes_to_data_url(v) for k, v in raw_plots.items()}
+    summary = format_ui_statistics_summary(batch_stats)
+    per_cell_rows = _format_per_cell_table_rows(batch_stats)
+    return batch_stats, summary, plot_urls, per_cell_rows
+
+
+def export_statistics_bytes(
+    stats_obj: CellStatistics | BatchStatistics,
+    fmt: str,
+    *,
+    cell: Cell | None = None,
+    dpi: int = 150,
+) -> tuple[bytes, str]:
+    """
+    Serialize single-cell or combined batch statistics to downloadable bytes.
+    """
+    import json
+
+    fmt_l = fmt.lower().lstrip(".")
+    mime = MIME_TYPES.get(fmt_l, "application/octet-stream")
+    if fmt_l == "json":
+        if isinstance(stats_obj, CellStatistics):
+            payload = stats_obj.to_dict(include_arrays=True)
+        else:
+            payload = stats_obj.to_dict(include_arrays=True, include_per_cell=True)
+        return json.dumps(payload, indent=2).encode("utf-8"), mime
+    if fmt_l == "csv":
+        return statistics_to_csv_bytes(stats_obj), mime
+    if fmt_l in ("png", "pdf"):
+        if isinstance(stats_obj, CellStatistics):
+            data = plot_cell_statistics(
+                stats_obj, f_path=None, cell=cell, fmt=fmt_l, dpi=dpi
+            )
+        else:
+            data = plot_batch_statistics(
+                stats_obj, f_path=None, fmt=fmt_l, dpi=dpi
+            )
+        assert isinstance(data, bytes)
+        return data, mime
+    raise ValueError(
+        f"Unsupported statistics export format '{fmt}'. Expected 'json', 'csv', 'png', or 'pdf'."
+    )
 
 
 def export_cell_bytes(
