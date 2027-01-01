@@ -2996,6 +2996,9 @@ def _draw_voronoi_panel(
     stats_obj: CellStatistics | BatchStatistics,
     *,
     cell: Cell | None = None,
+    show_particles: bool = True,
+    show_grid: bool = True,
+    show_legend: bool = True,
 ) -> None:
     """Plot 2D Voronoi tessellation / 3D volume histogram (single) or CV boxplot (batch)."""
     if isinstance(stats_obj, CellStatistics):
@@ -3015,7 +3018,7 @@ def _draw_voronoi_panel(
         if stats_obj.dimension == 2 and vor.polygons is not None:
             x0, y0, x1, y1 = stats_obj.domain_bounds
             lx, ly = x1 - x0, y1 - y0
-            if cell is not None:
+            if cell is not None and show_particles:
                 display_cell = (
                     cell.make_periodic()
                     if (stats_obj.periodic and len(cell.periodic_shapes) == 0)
@@ -3071,7 +3074,7 @@ def _draw_voronoi_panel(
                     zorder=3,
                 )
             )
-            if cell is not None:
+            if cell is not None and show_particles:
                 prim = list(cell.primary_shapes) or list(cell.shapes)
                 if prim:
                     cx = [float(s.position.x) for s in prim]
@@ -3084,6 +3087,8 @@ def _draw_voronoi_panel(
             ax.set_aspect("equal")
             ax.set_xlabel("x")
             ax.set_ylabel("y")
+            if show_grid:
+                ax.grid(True, alpha=0.2)
             ax.set_title(f"Voronoi Tessellation ($c_{{va}}$ = {vor.cv:.4f})")
         else:
             norm_m = (
@@ -3103,8 +3108,10 @@ def _draw_voronoi_panel(
             ax.set_xlabel(f"Normalized Voronoi {label}")
             ax.set_ylabel("Density")
             ax.set_title(f"Voronoi {label} (${cv_sym}$ = {vor.cv:.4f})")
-            ax.legend(framealpha=0.9)
-            ax.grid(True, alpha=0.25)
+            if show_legend:
+                ax.legend(framealpha=0.9)
+            if show_grid:
+                ax.grid(True, alpha=0.25)
         return
 
     # BatchStatistics
@@ -3133,28 +3140,38 @@ def _draw_voronoi_panel(
         capprops={"color": "#1e3a8a"},
     )
     _ = bp
-    rng = np.random.default_rng(0)
-    jitter = 1.0 + rng.uniform(-0.12, 0.12, size=len(cv_vals))
-    ax.scatter(
-        cv_vals,
-        jitter,
-        s=18,
-        alpha=0.65,
-        color="#1d4ed8",
-        zorder=3,
-        label=f"RVEs (n={len(cv_vals)})",
-    )
+    if show_particles:
+        rng = np.random.default_rng(0)
+        jitter = 1.0 + rng.uniform(-0.12, 0.12, size=len(cv_vals))
+        ax.scatter(
+            cv_vals,
+            jitter,
+            s=18,
+            alpha=0.65,
+            color="#1d4ed8",
+            zorder=3,
+            label=f"RVEs (n={len(cv_vals)})",
+        )
     ax.set_yticks([])
     ax.set_xlabel(f"Voronoi Coefficient of Variation (${cv_sym}$)")
     ax.set_title(
         f"Voronoi ${cv_sym}$ across {stats_obj.num_cells} RVEs "
         f"(mean={stats_obj.voronoi_cv_mean:.4f} ± {stats_obj.voronoi_cv_std:.4f})"
     )
-    ax.grid(True, axis="x", alpha=0.25)
-    ax.legend(loc="upper right", framealpha=0.9)
+    if show_grid:
+        ax.grid(True, axis="x", alpha=0.25)
+    if show_legend and show_particles:
+        ax.legend(loc="upper right", framealpha=0.9)
 
 
-def _draw_nnd_panel(ax: Any, stats_obj: CellStatistics | BatchStatistics) -> None:
+def _draw_nnd_panel(
+    ax: Any,
+    stats_obj: CellStatistics | BatchStatistics,
+    *,
+    show_nnd2: bool = True,
+    show_grid: bool = True,
+    show_legend: bool = True,
+) -> None:
     """Plot NND1 and NND2 KDE PDF curves vs normalized radius r/R."""
     if isinstance(stats_obj, CellStatistics):
         nnd = stats_obj.nnd
@@ -3192,7 +3209,7 @@ def _draw_nnd_panel(ax: Any, stats_obj: CellStatistics | BatchStatistics) -> Non
 
     ax.plot(grid, pdf1, color="#2563eb", lw=1.8, label=f"NND1 (mean={m1:.3f})")
     ax.fill_between(grid, 0.0, pdf1, color="#2563eb", alpha=0.12)
-    if pdf2 is not None and len(pdf2) == len(grid):
+    if show_nnd2 and pdf2 is not None and len(pdf2) == len(grid):
         ax.plot(
             grid,
             pdf2,
@@ -3205,8 +3222,10 @@ def _draw_nnd_panel(ax: Any, stats_obj: CellStatistics | BatchStatistics) -> Non
     ax.set_xlabel("r / R")
     ax.set_ylabel("PDF")
     ax.set_title("Nearest Neighbour Distance Distribution")
-    ax.grid(True, alpha=0.25)
-    ax.legend(framealpha=0.9)
+    if show_grid:
+        ax.grid(True, alpha=0.25)
+    if show_legend:
+        ax.legend(framealpha=0.9)
 
 
 def _draw_orientation_panel(
@@ -3214,6 +3233,9 @@ def _draw_orientation_panel(
     stats_obj: CellStatistics | BatchStatistics,
     *,
     ax_phi: Any | None = None,
+    show_csr: bool = True,
+    show_grid: bool = True,
+    show_legend: bool = True,
 ) -> None:
     """Plot nearest-neighbour orientation CDF(s) compared against CSR."""
     if isinstance(stats_obj, CellStatistics):
@@ -3237,22 +3259,25 @@ def _draw_orientation_panel(
             lw=1.8,
             label=f"Observed (KS p={ori.theta_ks_pvalue:.3f})",
         )
-        ax_theta.plot(
-            ori.theta_grid_deg,
-            ori.theta_csr_cdf,
-            color="#0f172a",
-            lw=1.3,
-            linestyle="--",
-            label="CSR",
-        )
+        if show_csr:
+            ax_theta.plot(
+                ori.theta_grid_deg,
+                ori.theta_csr_cdf,
+                color="#0f172a",
+                lw=1.3,
+                linestyle="--",
+                label="CSR",
+            )
         ax_theta.set_xlim(0.0, 360.0)
         ax_theta.set_xticks([0, 60, 120, 180, 240, 300, 360])
         ax_theta.set_ylim(0.0, 1.02)
         ax_theta.set_xlabel(r"$\theta$ (degrees)")
         ax_theta.set_ylabel("CDF")
         ax_theta.set_title(r"NN Azimuthal Orientation ($\theta$)")
-        ax_theta.grid(True, alpha=0.25)
-        ax_theta.legend(loc="upper left", framealpha=0.9)
+        if show_grid:
+            ax_theta.grid(True, alpha=0.25)
+        if show_legend:
+            ax_theta.legend(loc="upper left", framealpha=0.9)
 
         if ax_phi is not None and ori.phi_grid_deg is not None and ori.phi_cdf is not None:
             ax_phi.plot(
@@ -3262,22 +3287,25 @@ def _draw_orientation_panel(
                 lw=1.8,
                 label=f"Observed (KS p={ori.phi_ks_pvalue:.3f})",
             )
-            ax_phi.plot(
-                ori.phi_grid_deg,
-                ori.phi_csr_cdf,
-                color="#0f172a",
-                lw=1.3,
-                linestyle="--",
-                label="CSR",
-            )
+            if show_csr:
+                ax_phi.plot(
+                    ori.phi_grid_deg,
+                    ori.phi_csr_cdf,
+                    color="#0f172a",
+                    lw=1.3,
+                    linestyle="--",
+                    label="CSR",
+                )
             ax_phi.set_xlim(0.0, 180.0)
             ax_phi.set_xticks([0, 30, 60, 90, 120, 150, 180])
             ax_phi.set_ylim(0.0, 1.02)
             ax_phi.set_xlabel(r"$\phi$ (degrees)")
             ax_phi.set_ylabel("CDF")
             ax_phi.set_title(r"NN Polar Orientation ($\phi$)")
-            ax_phi.grid(True, alpha=0.25)
-            ax_phi.legend(loc="upper left", framealpha=0.9)
+            if show_grid:
+                ax_phi.grid(True, alpha=0.25)
+            if show_legend:
+                ax_phi.legend(loc="upper left", framealpha=0.9)
         return
 
     # BatchStatistics
@@ -3308,22 +3336,25 @@ def _draw_orientation_panel(
         lw=1.8,
         label=f"Pooled (KS p={ks_p:.3f})",
     )
-    ax_theta.plot(
-        t_grid,
-        stats_obj.theta_csr_cdf,
-        color="#0f172a",
-        lw=1.3,
-        linestyle="--",
-        label="CSR",
-    )
+    if show_csr:
+        ax_theta.plot(
+            t_grid,
+            stats_obj.theta_csr_cdf,
+            color="#0f172a",
+            lw=1.3,
+            linestyle="--",
+            label="CSR",
+        )
     ax_theta.set_xlim(0.0, 360.0)
     ax_theta.set_xticks([0, 60, 120, 180, 240, 300, 360])
     ax_theta.set_ylim(0.0, 1.02)
     ax_theta.set_xlabel(r"$\theta$ (degrees)")
     ax_theta.set_ylabel("CDF")
     ax_theta.set_title(r"NN Azimuthal Orientation ($\theta$)")
-    ax_theta.grid(True, alpha=0.25)
-    ax_theta.legend(loc="upper left", framealpha=0.9)
+    if show_grid:
+        ax_theta.grid(True, alpha=0.25)
+    if show_legend:
+        ax_theta.legend(loc="upper left", framealpha=0.9)
 
     if (
         ax_phi is not None
@@ -3345,25 +3376,35 @@ def _draw_orientation_panel(
             lw=1.8,
             label=f"Pooled (KS p={p_ks:.3f})",
         )
-        ax_phi.plot(
-            p_grid,
-            stats_obj.phi_csr_cdf,
-            color="#0f172a",
-            lw=1.3,
-            linestyle="--",
-            label="CSR",
-        )
+        if show_csr:
+            ax_phi.plot(
+                p_grid,
+                stats_obj.phi_csr_cdf,
+                color="#0f172a",
+                lw=1.3,
+                linestyle="--",
+                label="CSR",
+            )
         ax_phi.set_xlim(0.0, 180.0)
         ax_phi.set_xticks([0, 30, 60, 90, 120, 150, 180])
         ax_phi.set_ylim(0.0, 1.02)
         ax_phi.set_xlabel(r"$\phi$ (degrees)")
         ax_phi.set_ylabel("CDF")
         ax_phi.set_title(r"NN Polar Orientation ($\phi$)")
-        ax_phi.grid(True, alpha=0.25)
-        ax_phi.legend(loc="upper left", framealpha=0.9)
+        if show_grid:
+            ax_phi.grid(True, alpha=0.25)
+        if show_legend:
+            ax_phi.legend(loc="upper left", framealpha=0.9)
 
 
-def _draw_ripley_panel(ax: Any, stats_obj: CellStatistics | BatchStatistics) -> None:
+def _draw_ripley_panel(
+    ax: Any,
+    stats_obj: CellStatistics | BatchStatistics,
+    *,
+    show_csr: bool = True,
+    show_grid: bool = True,
+    show_legend: bool = True,
+) -> None:
     """Plot Residual Ripley's K function L(r)/R vs r/R."""
     if isinstance(stats_obj, CellStatistics):
         rad = stats_obj.radial
@@ -3378,13 +3419,16 @@ def _draw_ripley_panel(ax: Any, stats_obj: CellStatistics | BatchStatistics) -> 
             )
             ax.set_title("Residual Ripley's K Function L(r)/R")
             return
-        ax.axhline(0.0, color="#0f172a", linestyle="--", lw=1.2, label="CSR (L=0)")
+        if show_csr:
+            ax.axhline(0.0, color="#0f172a", linestyle="--", lw=1.2, label="CSR (L=0)")
         ax.plot(rad.r_norm, rad.l_r_norm, color="#dc2626", lw=1.7, label="Observed L(r)/R")
         ax.set_xlabel("r / R")
         ax.set_ylabel("L(r) / R")
         ax.set_title("Residual Ripley's K Function")
-        ax.grid(True, alpha=0.25)
-        ax.legend(loc="upper right", framealpha=0.9)
+        if show_grid:
+            ax.grid(True, alpha=0.25)
+        if show_legend:
+            ax.legend(loc="upper right", framealpha=0.9)
         return
 
     if stats_obj.r_norm is None or stats_obj.l_r_norm_mean is None:
@@ -3406,17 +3450,27 @@ def _draw_ripley_panel(ax: Any, stats_obj: CellStatistics | BatchStatistics) -> 
         if stats_obj.l_r_norm_std is not None
         else np.zeros_like(l_m)
     )
-    ax.axhline(0.0, color="#0f172a", linestyle="--", lw=1.2, label="CSR (L=0)")
+    if show_csr:
+        ax.axhline(0.0, color="#0f172a", linestyle="--", lw=1.2, label="CSR (L=0)")
     ax.fill_between(r_n, l_m - l_s, l_m + l_s, color="#dc2626", alpha=0.18, label="±1σ")
     ax.plot(r_n, l_m, color="#dc2626", lw=1.8, label="Mean L(r)/R")
     ax.set_xlabel("r / R")
     ax.set_ylabel("L(r) / R")
     ax.set_title(f"Residual Ripley's K Function ({stats_obj.num_cells} RVEs)")
-    ax.grid(True, alpha=0.25)
-    ax.legend(loc="upper right", framealpha=0.9)
+    if show_grid:
+        ax.grid(True, alpha=0.25)
+    if show_legend:
+        ax.legend(loc="upper right", framealpha=0.9)
 
 
-def _draw_rdf_panel(ax: Any, stats_obj: CellStatistics | BatchStatistics) -> None:
+def _draw_rdf_panel(
+    ax: Any,
+    stats_obj: CellStatistics | BatchStatistics,
+    *,
+    show_csr: bool = True,
+    show_grid: bool = True,
+    show_legend: bool = True,
+) -> None:
     """Plot Radial Distribution Function G(r) vs r/R."""
     if isinstance(stats_obj, CellStatistics):
         rad = stats_obj.radial
@@ -3431,13 +3485,16 @@ def _draw_rdf_panel(ax: Any, stats_obj: CellStatistics | BatchStatistics) -> Non
             )
             ax.set_title("Radial Distribution Function G(r)")
             return
-        ax.axhline(1.0, color="#0f172a", linestyle="--", lw=1.2, label="CSR (G=1)")
+        if show_csr:
+            ax.axhline(1.0, color="#0f172a", linestyle="--", lw=1.2, label="CSR (G=1)")
         ax.plot(rad.r_mid_norm, rad.g_r, color="#059669", lw=1.7, label="Observed G(r)")
         ax.set_xlabel("r / R")
         ax.set_ylabel("G(r)")
         ax.set_title("Radial Distribution Function")
-        ax.grid(True, alpha=0.25)
-        ax.legend(loc="upper right", framealpha=0.9)
+        if show_grid:
+            ax.grid(True, alpha=0.25)
+        if show_legend:
+            ax.legend(loc="upper right", framealpha=0.9)
         return
 
     if stats_obj.r_mid_norm is None or stats_obj.g_r_mean is None:
@@ -3455,7 +3512,8 @@ def _draw_rdf_panel(ax: Any, stats_obj: CellStatistics | BatchStatistics) -> Non
     r_mn = stats_obj.r_mid_norm
     g_m = stats_obj.g_r_mean
     g_s = stats_obj.g_r_std if stats_obj.g_r_std is not None else np.zeros_like(g_m)
-    ax.axhline(1.0, color="#0f172a", linestyle="--", lw=1.2, label="CSR (G=1)")
+    if show_csr:
+        ax.axhline(1.0, color="#0f172a", linestyle="--", lw=1.2, label="CSR (G=1)")
     ax.fill_between(
         r_mn,
         np.maximum(0.0, g_m - g_s),
@@ -3468,8 +3526,19 @@ def _draw_rdf_panel(ax: Any, stats_obj: CellStatistics | BatchStatistics) -> Non
     ax.set_xlabel("r / R")
     ax.set_ylabel("G(r)")
     ax.set_title(f"Radial Distribution Function ({stats_obj.num_cells} RVEs)")
-    ax.grid(True, alpha=0.25)
-    ax.legend(loc="upper right", framealpha=0.9)
+    if show_grid:
+        ax.grid(True, alpha=0.25)
+    if show_legend:
+        ax.legend(loc="upper right", framealpha=0.9)
+
+
+STAT_PLOT_KEYS: tuple[str, ...] = (
+    "voronoi",
+    "nnd",
+    "orientation",
+    "ripley",
+    "rdf",
+)
 
 
 def _figure_to_bytes(fig: Figure, *, fmt: str = "png", dpi: int = 130) -> bytes:
@@ -3479,11 +3548,112 @@ def _figure_to_bytes(fig: Figure, *, fmt: str = "png", dpi: int = 130) -> bytes:
     return buf.getvalue()
 
 
+def render_single_stat_plot(
+    stats_obj: CellStatistics | BatchStatistics,
+    plot_key: str,
+    *,
+    cell: Cell | None = None,
+    fmt: str = "png",
+    dpi: int = 130,
+    show_grid: bool = True,
+    show_legend: bool = True,
+    show_particles: bool = True,
+    show_nnd2: bool = True,
+    show_csr: bool = True,
+) -> bytes:
+    """
+    Render a single statistical validation figure in ``png``, ``pdf``, or ``svg``.
+    """
+    key = str(plot_key).strip().lower()
+    if key not in STAT_PLOT_KEYS:
+        raise ValueError(
+            f"Unknown statistical plot key '{plot_key}'. Expected one of {STAT_PLOT_KEYS}."
+        )
+    fmt_l = str(fmt).lower().lstrip(".")
+    if fmt_l not in ("png", "pdf", "svg"):
+        raise ValueError(
+            f"Unsupported plot format '{fmt}'. Expected 'png', 'pdf', or 'svg'."
+        )
+
+    is_3d = stats_obj.dimension == 3
+    if key == "voronoi":
+        figsize = (5.4, 4.4)
+    elif key == "orientation" and is_3d:
+        figsize = (9.0, 4.1)
+    else:
+        figsize = (5.4, 4.2)
+
+    fig = Figure(figsize=figsize, dpi=dpi, facecolor="#ffffff")
+    FigureCanvasAgg(fig)
+    if key == "voronoi":
+        ax = fig.add_subplot(1, 1, 1)
+        _draw_voronoi_panel(
+            ax,
+            stats_obj,
+            cell=cell,
+            show_particles=show_particles,
+            show_grid=show_grid,
+            show_legend=show_legend,
+        )
+    elif key == "nnd":
+        ax = fig.add_subplot(1, 1, 1)
+        _draw_nnd_panel(
+            ax,
+            stats_obj,
+            show_nnd2=show_nnd2,
+            show_grid=show_grid,
+            show_legend=show_legend,
+        )
+    elif key == "orientation":
+        if is_3d:
+            ax_th = fig.add_subplot(1, 2, 1)
+            ax_ph = fig.add_subplot(1, 2, 2)
+            _draw_orientation_panel(
+                ax_th,
+                stats_obj,
+                ax_phi=ax_ph,
+                show_csr=show_csr,
+                show_grid=show_grid,
+                show_legend=show_legend,
+            )
+        else:
+            ax_th = fig.add_subplot(1, 1, 1)
+            _draw_orientation_panel(
+                ax_th,
+                stats_obj,
+                show_csr=show_csr,
+                show_grid=show_grid,
+                show_legend=show_legend,
+            )
+    elif key == "ripley":
+        ax = fig.add_subplot(1, 1, 1)
+        _draw_ripley_panel(
+            ax,
+            stats_obj,
+            show_csr=show_csr,
+            show_grid=show_grid,
+            show_legend=show_legend,
+        )
+    else:  # rdf
+        ax = fig.add_subplot(1, 1, 1)
+        _draw_rdf_panel(
+            ax,
+            stats_obj,
+            show_csr=show_csr,
+            show_grid=show_grid,
+            show_legend=show_legend,
+        )
+
+    fig.tight_layout()
+    return _figure_to_bytes(fig, fmt=fmt_l, dpi=dpi)
+
+
 def render_individual_stat_plots(
     stats_obj: CellStatistics | BatchStatistics,
     *,
     cell: Cell | None = None,
     dpi: int = 130,
+    plot_options: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, bytes]:
     """
     Render individual PNG chart bytes for each statistical validation panel.
@@ -3491,56 +3661,22 @@ def render_individual_stat_plots(
     Returns a dictionary with keys ``'voronoi'``, ``'nnd'``, ``'orientation'``,
     ``'ripley'``, and ``'rdf'``.
     """
+    opts_map = plot_options or {}
     plots: dict[str, bytes] = {}
-
-    # Voronoi
-    fig_v = Figure(figsize=(5.4, 4.4), dpi=dpi, facecolor="#ffffff")
-    FigureCanvasAgg(fig_v)
-    ax_v = fig_v.add_subplot(1, 1, 1)
-    _draw_voronoi_panel(ax_v, stats_obj, cell=cell)
-    fig_v.tight_layout()
-    plots["voronoi"] = _figure_to_bytes(fig_v, dpi=dpi)
-
-    # NND
-    fig_n = Figure(figsize=(5.4, 4.2), dpi=dpi, facecolor="#ffffff")
-    FigureCanvasAgg(fig_n)
-    ax_n = fig_n.add_subplot(1, 1, 1)
-    _draw_nnd_panel(ax_n, stats_obj)
-    fig_n.tight_layout()
-    plots["nnd"] = _figure_to_bytes(fig_n, dpi=dpi)
-
-    # Orientation
-    is_3d = stats_obj.dimension == 3
-    fig_o = Figure(
-        figsize=(9.0, 4.1) if is_3d else (5.4, 4.2), dpi=dpi, facecolor="#ffffff"
-    )
-    FigureCanvasAgg(fig_o)
-    if is_3d:
-        ax_th = fig_o.add_subplot(1, 2, 1)
-        ax_ph = fig_o.add_subplot(1, 2, 2)
-        _draw_orientation_panel(ax_th, stats_obj, ax_phi=ax_ph)
-    else:
-        ax_th = fig_o.add_subplot(1, 1, 1)
-        _draw_orientation_panel(ax_th, stats_obj)
-    fig_o.tight_layout()
-    plots["orientation"] = _figure_to_bytes(fig_o, dpi=dpi)
-
-    # Ripley L(r)
-    fig_r = Figure(figsize=(5.4, 4.2), dpi=dpi, facecolor="#ffffff")
-    FigureCanvasAgg(fig_r)
-    ax_r = fig_r.add_subplot(1, 1, 1)
-    _draw_ripley_panel(ax_r, stats_obj)
-    fig_r.tight_layout()
-    plots["ripley"] = _figure_to_bytes(fig_r, dpi=dpi)
-
-    # RDF G(r)
-    fig_g = Figure(figsize=(5.4, 4.2), dpi=dpi, facecolor="#ffffff")
-    FigureCanvasAgg(fig_g)
-    ax_g = fig_g.add_subplot(1, 1, 1)
-    _draw_rdf_panel(ax_g, stats_obj)
-    fig_g.tight_layout()
-    plots["rdf"] = _figure_to_bytes(fig_g, dpi=dpi)
-
+    for key in STAT_PLOT_KEYS:
+        opts = opts_map.get(key) or {}
+        plots[key] = render_single_stat_plot(
+            stats_obj,
+            key,
+            cell=cell,
+            fmt="png",
+            dpi=int(opts.get("dpi", dpi)),
+            show_grid=bool(opts.get("show_grid", True)),
+            show_legend=bool(opts.get("show_legend", True)),
+            show_particles=bool(opts.get("show_particles", True)),
+            show_nnd2=bool(opts.get("show_nnd2", True)),
+            show_csr=bool(opts.get("show_csr", True)),
+        )
     return plots
 
 

@@ -38,22 +38,26 @@ from trame.widgets import vuetify3 as v3
 from ..cell import Cell
 from ..main import CellGenerationRecord
 from ..registry import ShapeRegistry
+from ..stats import STAT_PLOT_KEYS, save_statistics_report
 from .backend import (
     build_export_cli_command,
     bytes_to_data_url,
     compute_cell_metrics,
     compute_ui_batch_statistics,
     compute_ui_cell_statistics,
+    compute_ui_statistics_from_path,
     export_batch_zip_bytes,
     export_cell_bytes,
     export_statistics_bytes,
     inspect_export_source,
     list_dir_entries,
     load_cells_from_bytes,
+    load_cells_from_path,
     populate_3d_plotter,
     preview_initial_cells,
     render_cell_png_bytes,
     render_convergence_png_bytes,
+    render_ui_single_stat_plot,
     run_generation_in_memory,
     validate_yaml_text,
 )
@@ -88,6 +92,26 @@ def _unwrap_client_file(value: Any) -> ClientFile | None:
     return None if cf.is_empty else cf
 
 
+def _default_stat_fig_modes() -> dict[str, str]:
+    """Return per-figure initial visibility modes (all minimised by default)."""
+    return {k: "minimised" for k in STAT_PLOT_KEYS}
+
+
+def _default_stat_fig_options() -> dict[str, dict[str, Any]]:
+    """Return default rendering options for each statistical figure card."""
+    return {
+        k: {
+            "dpi": 130,
+            "show_grid": True,
+            "show_legend": True,
+            "show_particles": True,
+            "show_nnd2": True,
+            "show_csr": True,
+        }
+        for k in STAT_PLOT_KEYS
+    }
+
+
 class KanamApp(TrameApp):
     """
     Main Trame Vuetify 3 application controller for Kanam.
@@ -109,6 +133,8 @@ class KanamApp(TrameApp):
         self._studio_batch_stats_cache: dict[tuple[Any, ...], Any] = {}
         self._inspector_cell_stats_cache: dict[tuple[Any, ...], Any] = {}
         self._inspector_batch_stats_cache: dict[tuple[Any, ...], Any] = {}
+        self._batch_stats_obj: Any = None
+        self._batch_stats_cell: Cell | None = None
         self._cancel_event = threading.Event()
         self._last_ui_refresh = 0.0
         self._studio_plotter = _create_pyvista_plotter()
@@ -192,11 +218,14 @@ class KanamApp(TrameApp):
                 "studio_stats_summary": {},
                 "studio_stats_plots": {},
                 "studio_stats_per_cell": [],
+                "studio_stats_fig_mode": _default_stat_fig_modes(),
+                "studio_stats_fig_opts": _default_stat_fig_options(),
                 # Cell Inspector
                 "inspector_sidebar_collapsed": False,
                 "inspector_fullscreen": False,
                 "inspector_subtab": "viewport",
                 "inspector_cell_upload": None,
+                "inspector_file_path": "",
                 "inspector_custom_upload": None,
                 "inspector_custom_filename": "",
                 "inspector_custom_code": "",
@@ -232,9 +261,28 @@ class KanamApp(TrameApp):
                 "inspector_stats_summary": {},
                 "inspector_stats_plots": {},
                 "inspector_stats_per_cell": [],
+                "inspector_stats_fig_mode": _default_stat_fig_modes(),
+                "inspector_stats_fig_opts": _default_stat_fig_options(),
                 "has_inspector_cell": False,
                 "inspector_is_3d": False,
-                # Batch Export tab
+                # Batch Export & Batch Statistics tab
+                "export_subtab": "export",
+                "batch_cell_count": 0,
+                "batch_stats_scope": "combined",
+                "batch_stats_boundary": "auto",
+                "batch_stats_bins": 60,
+                "batch_stats_loading": False,
+                "batch_stats_progress_pct": 0.0,
+                "batch_stats_status_text": "",
+                "batch_stats_error": "",
+                "batch_stats_summary": {},
+                "batch_stats_plots": {},
+                "batch_stats_per_cell": [],
+                "batch_stats_fig_mode": _default_stat_fig_modes(),
+                "batch_stats_fig_opts": _default_stat_fig_options(),
+                "batch_stats_report_dir": "",
+                "batch_stats_report_msg": "",
+                "has_batch_stats": False,
                 "export_input_path": "",
                 "export_input_kind": "",
                 "export_info_msg": "",
@@ -295,40 +343,79 @@ class KanamApp(TrameApp):
 
     @change("yaml_text", "custom_shape_filename", "custom_shape_code")
     def _on_config_edited(self, **_kwargs: Any) -> None:
+        current_id = self.state.selected_preset
+        if current_id in PRESETS:
+            preset = PRESETS[current_id]
+            if (
+                self.state.yaml_text != preset.yaml_text
+                or (self.state.custom_shape_filename or "")
+                != (preset.custom_shape_filename or "")
+                or (self.state.custom_shape_code or "")
+                != (preset.custom_shape_code or "")
+            ):
+                self.state.selected_preset = None
         self._validate_current_config()
 
     def load_preset(
-        self, preset_id: str, *, go_to_studio: bool = False
+        self, preset_id: str | None, *, go_to_studio: bool = False
     ) -> None:
         """
         Load a built-in YAML and optional custom-shape preset into Generate Studio.
 
         Parameters
         ----------
-        preset_id : str
+        preset_id : str or None
             Identifier key in :data:`~kanam.ui.presets.PRESETS`.
         go_to_studio : bool, optional
             If True, switches the active navigation tab to ``'studio'``
             (default: False).
         """
+        if not preset_id:
+            return
         preset = PRESETS.get(preset_id)
         if preset is None:
             return
-        self.state.selected_preset = preset.id
-        self.state.yaml_text = preset.yaml_text
-        self.state.custom_shape_filename = preset.custom_shape_filename or ""
-        self.state.custom_shape_code = preset.custom_shape_code or ""
-        self.state.run_error = ""
-        if go_to_studio:
-            self.state.active_page = "studio"
-        self._validate_current_config()
+        with self.state:
+            with self.state.suppress_change_listeners("selected_preset"):
+                self.state.selected_preset = preset.id
+                self.state.yaml_text = preset.yaml_text
+                self.state.custom_shape_filename = (
+                    preset.custom_shape_filename or ""
+                )
+                self.state.custom_shape_code = preset.custom_shape_code or ""
+                self.state.run_error = ""
+                if go_to_studio:
+                    self.state.active_page = "studio"
+                # Ensure client textarea & preset selector receive fresh state even if cache matched
+                if self.server is not None:
+                    self.server.clear_state_client_cache(
+                        "selected_preset",
+                        "yaml_text",
+                        "custom_shape_filename",
+                        "custom_shape_code",
+                    )
+                self.state.dirty(
+                    "selected_preset",
+                    "yaml_text",
+                    "custom_shape_filename",
+                    "custom_shape_code",
+                )
+                self._validate_current_config()
 
     @change("selected_preset")
-    def _on_preset_changed(self, selected_preset: str, **_kwargs: Any) -> None:
-        # Only reset editor automatically if triggered explicitly via selector
-        if selected_preset in PRESETS:
+    def _on_preset_changed(self, selected_preset: str | None, **_kwargs: Any) -> None:
+        if (
+            self.state.selected_preset == selected_preset
+            and selected_preset in PRESETS
+        ):
             preset = PRESETS[selected_preset]
-            if self.state.yaml_text != preset.yaml_text:
+            if (
+                self.state.yaml_text != preset.yaml_text
+                or (self.state.custom_shape_filename or "")
+                != (preset.custom_shape_filename or "")
+                or (self.state.custom_shape_code or "")
+                != (preset.custom_shape_code or "")
+            ):
                 self.load_preset(selected_preset, go_to_studio=False)
 
     @change("yaml_upload")
@@ -713,6 +800,7 @@ class KanamApp(TrameApp):
         self.state.studio_stats_loading = True
         self.state.studio_stats_error = ""
         try:
+            plot_opts = dict(self.state.studio_stats_fig_opts or {})
             if scope == "combined":
                 cache_key = ("combined", source_tag, len(cells), periodic_opt, n_bins)
                 cached = self._studio_batch_stats_cache.get(cache_key)
@@ -724,6 +812,7 @@ class KanamApp(TrameApp):
                         indices=indices,
                         seeds=seeds,
                         statuses=statuses,
+                        plot_options=plot_opts,
                     )
                     self._studio_batch_stats_cache[cache_key] = cached
                 _, summary, plots, per_cell_rows = cached
@@ -744,6 +833,7 @@ class KanamApp(TrameApp):
                         index=indices[idx],
                         seed=seeds[idx],
                         status=statuses[idx],
+                        plot_options=plot_opts,
                     )
                     self._studio_cell_stats_cache[cache_key] = cached_c
                 _, summary, plots = cached_c
@@ -786,6 +876,7 @@ class KanamApp(TrameApp):
         self.state.inspector_stats_loading = True
         self.state.inspector_stats_error = ""
         try:
+            plot_opts = dict(self.state.inspector_stats_fig_opts or {})
             if scope == "combined":
                 cache_key = ("combined", source_tag, len(cells), periodic_opt, n_bins)
                 cached = self._inspector_batch_stats_cache.get(cache_key)
@@ -797,6 +888,7 @@ class KanamApp(TrameApp):
                         indices=indices,
                         seeds=seeds,
                         statuses=statuses,
+                        plot_options=plot_opts,
                     )
                     self._inspector_batch_stats_cache[cache_key] = cached
                 _, summary, plots, per_cell_rows = cached
@@ -817,6 +909,7 @@ class KanamApp(TrameApp):
                         index=indices[pos],
                         seed=seeds[pos],
                         status=statuses[pos],
+                        plot_options=plot_opts,
                     )
                     self._inspector_cell_stats_cache[cache_key] = cached_c
                 _, summary, plots = cached_c
@@ -827,6 +920,165 @@ class KanamApp(TrameApp):
             self.state.inspector_stats_error = f"Statistics failed: {exc}"
         finally:
             self.state.inspector_stats_loading = False
+
+    def _get_stats_object_and_cell(self, prefix: str) -> tuple[Any | None, Cell | None]:
+        """Return ``(stats_obj, cell_for_voronoi)`` for ``studio``, ``inspector``, or ``batch``."""
+        if prefix == "batch":
+            return self._batch_stats_obj, self._batch_stats_cell
+
+        if prefix == "studio":
+            cells, _, _, _, periodic_hint, source_tag = self._studio_cells_source()
+            if not cells:
+                return None, None
+            scope = str(self.state.studio_stats_scope or "cell")
+            if len(cells) <= 1 and scope == "combined":
+                scope = "cell"
+            periodic_opt, n_bins = self._resolve_stats_options(
+                str(self.state.studio_stats_boundary or "auto"),
+                self.state.studio_stats_bins,
+                periodic_hint,
+            )
+            if scope == "combined":
+                key = ("combined", source_tag, len(cells), periodic_opt, n_bins)
+                if key not in self._studio_batch_stats_cache:
+                    self.refresh_studio_statistics()
+                cached = self._studio_batch_stats_cache.get(key)
+                return (cached[0], None) if cached is not None else (None, None)
+            idx = int(self.state.selected_cell_idx or 0)
+            if idx < 0 or idx >= len(cells):
+                idx = 0
+            key = ("cell", source_tag, idx, periodic_opt, n_bins)
+            if key not in self._studio_cell_stats_cache:
+                self.refresh_studio_statistics()
+            cached_c = self._studio_cell_stats_cache.get(key)
+            return (cached_c[0], cells[idx]) if cached_c is not None else (None, None)
+
+        cells, _, _, _, periodic_hint, source_tag = self._inspector_cells_source()
+        if not cells:
+            return None, None
+        scope = str(self.state.inspector_stats_scope or "cell")
+        if len(cells) <= 1 and scope == "combined":
+            scope = "cell"
+        periodic_opt, n_bins = self._resolve_stats_options(
+            str(self.state.inspector_stats_boundary or "auto"),
+            self.state.inspector_stats_bins,
+            periodic_hint,
+        )
+        if scope == "combined":
+            key = ("combined", source_tag, len(cells), periodic_opt, n_bins)
+            if key not in self._inspector_batch_stats_cache:
+                self.refresh_inspector_statistics()
+            cached = self._inspector_batch_stats_cache.get(key)
+            return (cached[0], None) if cached is not None else (None, None)
+        pos = int(self.state.inspector_selected_cell_idx or 0)
+        if pos < 0 or pos >= len(cells):
+            pos = 0
+        key = ("cell", source_tag, pos, periodic_opt, n_bins)
+        if key not in self._inspector_cell_stats_cache:
+            self.refresh_inspector_statistics()
+        cached_c = self._inspector_cell_stats_cache.get(key)
+        return (cached_c[0], cells[pos]) if cached_c is not None else (None, None)
+
+    def toggle_stats_figure(
+        self, prefix: str, plot_key: str, action: str = "maximise"
+    ) -> None:
+        """
+        Toggle an individual statistical figure between ``'minimised'`` and ``'maximised'`` in place.
+        """
+        mode_key = f"{prefix}_stats_fig_mode"
+        modes = dict(self.state[mode_key] or _default_stat_fig_modes())
+        cur = modes.get(plot_key, "minimised")
+        if action == "minimise":
+            modes[plot_key] = "minimised"
+        else:
+            modes[plot_key] = "minimised" if cur == "maximised" else "maximised"
+        self.state[mode_key] = modes
+
+    def set_all_stats_figures_mode(self, prefix: str, mode: str) -> None:
+        """Set every statistical figure card in ``prefix`` to ``'minimised'`` or ``'maximised'``."""
+        eff = "maximised" if mode in ("maximised", "normal") else "minimised"
+        self.state[f"{prefix}_stats_fig_mode"] = {k: eff for k in STAT_PLOT_KEYS}
+
+    def update_stats_figure_option(
+        self, prefix: str, plot_key: str, opt_name: str, opt_value: Any
+    ) -> None:
+        """
+        Update one rendering option on a single statistical figure and re-render it in place.
+        """
+        opts_key = f"{prefix}_stats_fig_opts"
+        all_opts = {
+            k: dict(v)
+            for k, v in (self.state[opts_key] or _default_stat_fig_options()).items()
+        }
+        fig_opts = dict(all_opts.get(plot_key) or {})
+        fig_opts[opt_name] = int(opt_value) if opt_name == "dpi" else bool(opt_value)
+        all_opts[plot_key] = fig_opts
+        self.state[opts_key] = all_opts
+
+        # Auto-maximise from minimised if the user adjusts a figure's options
+        mode_key = f"{prefix}_stats_fig_mode"
+        modes = dict(self.state[mode_key] or _default_stat_fig_modes())
+        if modes.get(plot_key, "minimised") == "minimised":
+            modes[plot_key] = "maximised"
+            self.state[mode_key] = modes
+
+        stats_obj, cell = self._get_stats_object_and_cell(prefix)
+        if stats_obj is None:
+            return
+        png_bytes, _ = render_ui_single_stat_plot(
+            stats_obj,
+            plot_key,
+            cell=cell,
+            fmt="png",
+            options=fig_opts,
+        )
+        plots_key = f"{prefix}_stats_plots"
+        plots = dict(self.state[plots_key] or {})
+        plots[plot_key] = bytes_to_data_url(png_bytes)
+        self.state[plots_key] = plots
+
+    def _export_single_stat_figure(
+        self, prefix: str, plot_key: str, fmt: str
+    ) -> bytes:
+        stats_obj, cell = self._get_stats_object_and_cell(prefix)
+        if stats_obj is None:
+            return b""
+        all_opts = self.state[f"{prefix}_stats_fig_opts"] or {}
+        fig_opts = all_opts.get(plot_key) or {}
+        data, _ = render_ui_single_stat_plot(
+            stats_obj,
+            plot_key,
+            cell=cell,
+            fmt=fmt,
+            options=fig_opts,
+        )
+        return data
+
+    def select_batch_cell_from_stats(self, pos: int) -> None:
+        """Load the clicked row from Batch Statistics JSONL into Cell Inspector."""
+        raw_in = str(self.state.export_input_path or "").strip()
+        if not raw_in:
+            return
+        try:
+            entries = load_cells_from_path(
+                raw_in,
+                custom_shapes=(
+                    [str(self.state.export_custom_shapes_path).strip()]
+                    if str(self.state.export_custom_shapes_path or "").strip()
+                    else None
+                ),
+            )
+            self._apply_inspector_entries(entries, Path(raw_in).name)
+            pos_i = int(pos)
+            if 0 <= pos_i < len(entries):
+                self.state.inspector_selected_cell_idx = pos_i
+                self._on_inspector_cell_selected(pos_i)
+            self.state.inspector_subtab = "metrics"
+            self.state.inspector_stats_scope = "cell"
+            self.refresh_inspector_statistics()
+            self.state.active_page = "inspector"
+        except Exception as exc:
+            self.state.batch_stats_error = f"Failed to inspect cell {pos}: {exc}"
 
     def select_studio_cell_from_stats(self, pos: int) -> None:
         """Jump from Combined per-cell table to Selected Cell metrics for ``pos``."""
@@ -1257,6 +1509,31 @@ class KanamApp(TrameApp):
         data, _ = export_statistics_bytes(cached_c[0], fmt, cell=cells[pos])
         return data
 
+    @trigger("export_batch_stats")
+    def export_batch_stats(self, fmt: str) -> bytes:
+        """Export evaluated Batch Statistics in ``json``, ``csv``, ``png``, or ``pdf``."""
+        if self._batch_stats_obj is None:
+            return b""
+        data, _ = export_statistics_bytes(
+            self._batch_stats_obj, fmt, cell=self._batch_stats_cell
+        )
+        return data
+
+    @trigger("export_studio_stat_figure")
+    def export_studio_stat_figure(self, plot_key: str, fmt: str) -> bytes:
+        """Export one Generate Studio statistical figure in ``png``, ``pdf``, or ``svg``."""
+        return self._export_single_stat_figure("studio", plot_key, fmt)
+
+    @trigger("export_inspector_stat_figure")
+    def export_inspector_stat_figure(self, plot_key: str, fmt: str) -> bytes:
+        """Export one Cell Inspector statistical figure in ``png``, ``pdf``, or ``svg``."""
+        return self._export_single_stat_figure("inspector", plot_key, fmt)
+
+    @trigger("export_batch_stat_figure")
+    def export_batch_stat_figure(self, plot_key: str, fmt: str) -> bytes:
+        """Export one Batch Statistics figure in ``png``, ``pdf``, or ``svg``."""
+        return self._export_single_stat_figure("batch", plot_key, fmt)
+
     # ------------------------------------------------------------------
     # Cell Inspector Logic
     # ------------------------------------------------------------------
@@ -1287,6 +1564,35 @@ class KanamApp(TrameApp):
         finally:
             self.state.inspector_custom_upload = None
 
+    def _apply_inspector_entries(
+        self, entries: list[dict[str, Any]], filename: str
+    ) -> None:
+        """Populate Cell Inspector state from loaded cell/batch entries."""
+        self._inspector_cells = entries
+        self._inspector_cell = entries[0]["cell"]
+        self._clear_inspector_stats_cache()
+        self.state.inspector_cell_count = len(entries)
+        if len(entries) <= 1:
+            self.state.inspector_stats_scope = "cell"
+        self.state.inspector_cell_items = [
+            {
+                "title": (
+                    f"Cell {e['index']}"
+                    + (f" (seed {e['seed']})" if e.get("seed") is not None else "")
+                    + (f" [{e['status']}]" if e.get("status") else "")
+                ),
+                "value": pos,
+            }
+            for pos, e in enumerate(entries)
+        ]
+        self.state.inspector_selected_cell_idx = 0
+        self.state.inspector_filename = filename
+        self.state.inspector_error = ""
+        self.state.has_inspector_cell = True
+        self.refresh_inspector_view()
+        if self.state.inspector_subtab == "metrics":
+            self.refresh_inspector_statistics()
+
     @change("inspector_cell_upload")
     def _on_inspector_cell_uploaded(
         self, inspector_cell_upload: Any, **_kwargs: Any
@@ -1307,34 +1613,35 @@ class KanamApp(TrameApp):
                     or self.state.custom_shape_code
                 ),
             )
-            self._inspector_cells = entries
-            self._inspector_cell = entries[0]["cell"]
-            self._clear_inspector_stats_cache()
-            self.state.inspector_cell_count = len(entries)
-            if len(entries) <= 1:
-                self.state.inspector_stats_scope = "cell"
-            self.state.inspector_cell_items = [
-                {
-                    "title": (
-                        f"Cell {e['index']}"
-                        + (f" (seed {e['seed']})" if e.get("seed") is not None else "")
-                        + (f" [{e['status']}]" if e.get("status") else "")
-                    ),
-                    "value": pos,
-                }
-                for pos, e in enumerate(entries)
-            ]
-            self.state.inspector_selected_cell_idx = 0
-            self.state.inspector_filename = cf.name or "cell.json"
-            self.state.inspector_error = ""
-            self.state.has_inspector_cell = True
-            self.refresh_inspector_view()
-            if self.state.inspector_subtab == "metrics":
-                self.refresh_inspector_statistics()
+            self._apply_inspector_entries(entries, cf.name or "cell.json")
         except Exception as exc:
             self.state.inspector_error = f"Failed to load cell: {exc}"
         finally:
             self.state.inspector_cell_upload = None
+
+    def load_inspector_from_path(self) -> None:
+        """Load a single or multi-cell file directly from a local path (no WS upload)."""
+        raw = str(self.state.inspector_file_path or "").strip()
+        if not raw:
+            self.state.inspector_error = (
+                "Enter or browse to a local .json, .jsonl, .yaml, or .pkl file."
+            )
+            return
+        try:
+            entries = load_cells_from_path(
+                raw,
+                custom_shape_filename=(
+                    self.state.inspector_custom_filename
+                    or self.state.custom_shape_filename
+                ),
+                custom_shape_code=(
+                    self.state.inspector_custom_code
+                    or self.state.custom_shape_code
+                ),
+            )
+            self._apply_inspector_entries(entries, Path(raw).name)
+        except Exception as exc:
+            self.state.inspector_error = f"Failed to load file: {exc}"
 
     @change("inspector_selected_cell_idx")
     def _on_inspector_cell_selected(
@@ -1864,11 +2171,16 @@ class KanamApp(TrameApp):
                             ):
                                 with v3.VCol(cols="12", sm="6"):
                                     v3.VSelect(
-                                        v_model=("selected_preset",),
+                                        model_value=("selected_preset",),
+                                        update_modelValue=(
+                                            self.load_preset,
+                                            "[$event]",
+                                        ),
                                         items=("preset_options",),
                                         item_title="title",
                                         item_value="value",
                                         label="Preset",
+                                        placeholder="Custom / Select preset...",
                                         variant="outlined",
                                         density="compact",
                                         hide_details=True,
@@ -2176,8 +2488,38 @@ class KanamApp(TrameApp):
                                 density="compact",
                                 prepend_icon="",
                                 prepend_inner_icon="mdi-file-upload-outline",
+                                classes="mb-3",
                                 hide_details=True,
                             )
+                            v3.VTextField(
+                                v_model=("inspector_file_path", ""),
+                                label="Or Load Local File Path (.json, .jsonl, .yaml, .pkl)",
+                                placeholder="/path/to/batch.jsonl or cell.json",
+                                variant="outlined",
+                                density="compact",
+                                prepend_inner_icon="mdi-file-outline",
+                                classes="mb-2",
+                                hide_details=True,
+                                keyup_enter=self.load_inspector_from_path,
+                            )
+                            with html.Div(classes="d-flex ga-2"):
+                                v3.VBtn(
+                                    "Browse...",
+                                    size="small",
+                                    variant="tonal",
+                                    color="primary",
+                                    prepend_icon="mdi-folder-open-outline",
+                                    click=(self.open_file_browser, "['inspector']"),
+                                )
+                                v3.VBtn(
+                                    "Load File",
+                                    size="small",
+                                    variant="tonal",
+                                    color="secondary",
+                                    prepend_icon="mdi-upload",
+                                    disabled=("!inspector_file_path",),
+                                    click=self.load_inspector_from_path,
+                                )
                             v3.VAlert(
                                 v_if="inspector_filename",
                                 type="info",
@@ -2415,18 +2757,35 @@ class KanamApp(TrameApp):
             self.state.fb_error = f"{type(exc).__name__}: {exc}"
 
     def open_file_browser(self, target: str) -> None:
-        """Open the in-app server filesystem browser for ``input``, ``output``, or ``custom_shapes``."""
+        """Open the in-app server filesystem browser for input, output, inspector, custom_shapes, or batch_report_dir."""
         self.state.fb_target = target
         if target == "output":
             self.state.fb_title = "Select Output Directory"
             self.state.fb_dirs_only = True
             self.state.fb_extensions = []
             start = str(self.state.export_output_path or self.state.export_input_path or "")
+        elif target == "batch_report_dir":
+            self.state.fb_title = "Select Report Output Directory"
+            self.state.fb_dirs_only = True
+            self.state.fb_extensions = []
+            start = str(self.state.batch_stats_report_dir or self.state.export_input_path or "")
         elif target == "custom_shapes":
             self.state.fb_title = "Select Custom Shapes Python File (.py)"
             self.state.fb_dirs_only = False
             self.state.fb_extensions = [".py"]
             start = str(self.state.export_custom_shapes_path or self.state.export_input_path or "")
+        elif target == "inspector":
+            self.state.fb_title = "Select Saved Cell or Batch File"
+            self.state.fb_dirs_only = False
+            self.state.fb_extensions = [
+                ".json",
+                ".jsonl",
+                ".yaml",
+                ".yml",
+                ".pkl",
+                ".pickle",
+            ]
+            start = str(self.state.inspector_file_path or self.state.export_input_path or "")
         else:
             self.state.fb_title = "Select Input File (.npz, .npy, .jsonl)"
             self.state.fb_dirs_only = False
@@ -2451,6 +2810,9 @@ class KanamApp(TrameApp):
         target = str(self.state.fb_target or "input")
         if target == "custom_shapes":
             self.state.export_custom_shapes_path = entry_path
+        elif target == "inspector":
+            self.state.inspector_file_path = entry_path
+            self.load_inspector_from_path()
         else:
             self.state.export_input_path = entry_path
             self._refresh_export_cli_preview()
@@ -2459,8 +2821,11 @@ class KanamApp(TrameApp):
 
     def fb_select_current_dir(self) -> None:
         if self.state.fb_current_dir:
-            self.state.export_output_path = str(self.state.fb_current_dir)
-            self._refresh_export_cli_preview()
+            if str(self.state.fb_target) == "batch_report_dir":
+                self.state.batch_stats_report_dir = str(self.state.fb_current_dir)
+            else:
+                self.state.export_output_path = str(self.state.fb_current_dir)
+                self._refresh_export_cli_preview()
         self.state.fb_open = False
 
     def inspect_export_file(self) -> None:
@@ -2623,6 +2988,156 @@ class KanamApp(TrameApp):
             self.state.export_is_running = False
             self.state.flush()
 
+    async def evaluate_batch_statistics(self) -> None:
+        """
+        Evaluate statistical metrics directly on a selected local ``.jsonl`` (or cell) file.
+        """
+        from ..batch import (
+            count_jsonl_records,
+            parse_indices_spec,
+            parse_range_spec,
+        )
+
+        raw_in = str(self.state.export_input_path or "").strip()
+        if not raw_in:
+            self.state.batch_stats_error = (
+                "Please select or enter a local .jsonl batch file first."
+            )
+            return
+
+        in_path = Path(raw_in).expanduser()
+        if in_path.suffix.lower() in (".npz", ".npy"):
+            self.state.batch_stats_error = (
+                "Statistics evaluation requires vector cell geometry (.jsonl, .json, .yaml, .pkl), "
+                "not raster image archives (.npz/.npy)."
+            )
+            return
+
+        try:
+            periodic_opt, n_bins = self._resolve_stats_options(
+                str(self.state.batch_stats_boundary or "auto"),
+                self.state.batch_stats_bins,
+                None,
+            )
+        except ValueError as exc:
+            self.state.batch_stats_error = str(exc)
+            return
+
+        self.state.export_subtab = "stats"
+        self.state.batch_stats_loading = True
+        self.state.batch_stats_error = ""
+        self.state.batch_stats_report_msg = ""
+        self.state.batch_stats_progress_pct = 0.0
+        self.state.batch_stats_status_text = "Preparing batch statistics..."
+        self.state.flush()
+
+        loop = asyncio.get_running_loop()
+
+        def _on_progress(done: int, total: int) -> None:
+            pct = (done / total * 100.0) if total > 0 else 100.0
+
+            def _apply() -> None:
+                self.state.batch_stats_progress_pct = round(pct, 1)
+                self.state.batch_stats_status_text = (
+                    f"Evaluated {done}/{total} cell(s) ({pct:.1f}%)"
+                )
+                self.state.flush()
+
+            loop.call_soon_threadsafe(_apply)
+
+        def _run() -> tuple[Any, dict[str, Any], dict[str, str], list[dict[str, Any]], Any]:
+            if not in_path.exists():
+                raise FileNotFoundError(f"Input file not found: {in_path}")
+            sel_mode = str(self.state.export_selection_mode or "all")
+            sel_val = str(self.state.export_selection_value or "").strip()
+            indices: list[int] | None = None
+            if in_path.suffix.lower() == ".jsonl":
+                n_total = count_jsonl_records(in_path)
+                if sel_mode == "range" and sel_val:
+                    indices = parse_range_spec(sel_val, n_total)
+                elif sel_mode == "indices" and sel_val:
+                    indices = parse_indices_spec(sel_val, n_total)
+
+            cs_raw = str(self.state.export_custom_shapes_path or "").strip()
+            custom_shapes = [cs_raw] if cs_raw else None
+            workers = int(
+                self.state.export_workers
+                if self.state.export_workers is not None
+                else 1
+            )
+            plot_opts = dict(self.state.batch_stats_fig_opts or {})
+            stats_obj, summary, plots, per_cell_rows = compute_ui_statistics_from_path(
+                in_path,
+                indices=indices,
+                custom_shapes=custom_shapes,
+                periodic=periodic_opt,
+                n_bins=n_bins,
+                num_workers=workers,
+                plot_options=plot_opts,
+                on_progress=_on_progress,
+            )
+            cell_for_vor = None
+            if getattr(stats_obj, "num_cells", 2) == 1 and not per_cell_rows:
+                try:
+                    loaded = load_cells_from_path(in_path, custom_shapes=custom_shapes)
+                    if loaded:
+                        pos = indices[0] if indices else 0
+                        if 0 <= pos < len(loaded):
+                            cell_for_vor = loaded[pos]["cell"]
+                except Exception:
+                    cell_for_vor = None
+            return stats_obj, summary, plots, per_cell_rows, cell_for_vor
+
+        try:
+            stats_obj, summary, plots, per_cell_rows, cell_for_vor = (
+                await asyncio.to_thread(_run)
+            )
+            self._batch_stats_obj = stats_obj
+            self._batch_stats_cell = cell_for_vor
+            n_cells = int(getattr(stats_obj, "num_cells", 1))
+            self.state.batch_cell_count = n_cells
+            self.state.batch_stats_scope = "cell" if n_cells <= 1 else "combined"
+            self.state.batch_stats_summary = summary
+            self.state.batch_stats_plots = plots
+            self.state.batch_stats_per_cell = per_cell_rows
+            self.state.has_batch_stats = True
+            self.state.batch_stats_progress_pct = 100.0
+            self.state.batch_stats_status_text = (
+                f"Evaluated {n_cells} cell(s) from {in_path.name}"
+            )
+        except Exception as exc:
+            self.state.batch_stats_error = f"{type(exc).__name__}: {exc}"
+            self.state.batch_stats_status_text = "Failed"
+        finally:
+            self.state.batch_stats_loading = False
+            self.state.flush()
+
+    def save_batch_statistics_report(self) -> None:
+        """Write JSON, CSV, PNG, and PDF statistics reports to a local folder."""
+        if self._batch_stats_obj is None:
+            self.state.batch_stats_error = "Evaluate batch statistics before saving a report."
+            return
+        raw_dir = str(self.state.batch_stats_report_dir or "").strip()
+        if raw_dir:
+            out_dir = Path(raw_dir).expanduser()
+        else:
+            raw_in = str(self.state.export_input_path or "").strip()
+            in_p = Path(raw_in).expanduser() if raw_in else Path.cwd() / "batch"
+            out_dir = in_p.parent / f"{in_p.stem}_stats"
+        try:
+            written = save_statistics_report(
+                self._batch_stats_obj,
+                out_dir,
+                cell=self._batch_stats_cell,
+                plot_format="png",
+            )
+            self.state.batch_stats_error = ""
+            self.state.batch_stats_report_msg = (
+                f"Saved {len(written)} report file(s) to {out_dir}"
+            )
+        except Exception as exc:
+            self.state.batch_stats_error = f"Failed to save report: {exc}"
+
     def _build_export_page(self) -> None:
         with v3.VContainer(
             v_show="active_page === 'export'", fluid=True, classes="pa-0"
@@ -2656,7 +3171,7 @@ class KanamApp(TrameApp):
                                 classes="mb-2",
                                 hide_details=True,
                             )
-                            with html.Div(classes="d-flex ga-2 mb-3"):
+                            with html.Div(classes="d-flex flex-wrap ga-2 mb-3"):
                                 v3.VBtn(
                                     "Browse...",
                                     size="small",
@@ -2673,6 +3188,17 @@ class KanamApp(TrameApp):
                                     prepend_icon="mdi-magnify",
                                     disabled=("!export_input_path",),
                                     click=self.inspect_export_file,
+                                )
+                                v3.VBtn(
+                                    "Evaluate Statistics",
+                                    size="small",
+                                    variant="tonal",
+                                    color="primary",
+                                    prepend_icon="mdi-chart-bell-curve-cumulative",
+                                    disabled=(
+                                        "batch_stats_loading || !export_input_path",
+                                    ),
+                                    click=self.evaluate_batch_statistics,
                                 )
                             v3.VAlert(
                                 v_if="export_info_msg",
@@ -2885,69 +3411,165 @@ class KanamApp(TrameApp):
                                         hide_details=True,
                                     )
 
-                # Right: CLI Preview + Run panel
+                # Right: Export / Batch Statistics Tabs
                 with v3.VCol(cols="12", lg="7"):
-                    with v3.VCard(variant="outlined", classes="mb-3"):
-                        with v3.VCardTitle(
-                            classes="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between"
-                        ):
-                            html.Span("Equivalent CLI Command")
-                            v3.VBtn(
-                                "Copy",
-                                size="small",
-                                variant="tonal",
-                                color="primary",
-                                prepend_icon="mdi-content-copy",
-                                click="window.navigator && navigator.clipboard.writeText(export_cli_preview)",
-                            )
-                        with v3.VCardText():
-                            html.Pre(
-                                "{{ export_cli_preview }}",
-                                classes="pa-3 rounded bg-grey-lighten-4 text-body-2",
-                                style="white-space: pre-wrap; word-break: break-all; font-family: monospace;",
-                            )
+                    with v3.VTabs(
+                        v_model=("export_subtab", "export"),
+                        density="compact",
+                        color="primary",
+                        classes="mb-3",
+                    ):
+                        v3.VTab(
+                            "Export & Re-render",
+                            value="export",
+                            prepend_icon="mdi-export-variant",
+                        )
+                        v3.VTab(
+                            "Batch Statistics (.jsonl)",
+                            value="stats",
+                            prepend_icon="mdi-chart-box-outline",
+                        )
 
-                    with v3.VCard(variant="outlined"):
-                        with v3.VCardText():
-                            v3.VBtn(
-                                "Run Export",
-                                color="primary",
-                                size="large",
-                                block=True,
-                                prepend_icon="mdi-play",
-                                loading=("export_is_running",),
-                                disabled=("export_is_running || !export_input_path",),
-                                click=self.run_batch_export,
-                                classes="mb-3",
-                            )
-                            with html.Div(v_if="export_is_running || export_progress_pct > 0"):
-                                v3.VProgressLinear(
-                                    model_value=("export_progress_pct", 0),
+                    with html.Div(v_show="export_subtab === 'export'"):
+                        with v3.VCard(variant="outlined", classes="mb-3"):
+                            with v3.VCardTitle(
+                                classes="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between"
+                            ):
+                                html.Span("Equivalent CLI Command")
+                                v3.VBtn(
+                                    "Copy",
+                                    size="small",
+                                    variant="tonal",
                                     color="primary",
-                                    height="8",
-                                    rounded=True,
-                                    classes="mb-1",
+                                    prepend_icon="mdi-content-copy",
+                                    click="window.navigator && navigator.clipboard.writeText(export_cli_preview)",
                                 )
-                                html.Div(
-                                    "{{ export_status_text }}",
-                                    classes="text-caption text-medium-emphasis mb-2",
+                            with v3.VCardText():
+                                html.Pre(
+                                    "{{ export_cli_preview }}",
+                                    classes="pa-3 rounded bg-grey-lighten-4 text-body-2",
+                                    style="white-space: pre-wrap; word-break: break-all; font-family: monospace;",
                                 )
-                            v3.VAlert(
-                                v_if="export_success_msg",
-                                type="success",
-                                variant="tonal",
-                                density="compact",
-                                text=("export_success_msg",),
-                                classes="mt-2",
-                            )
-                            v3.VAlert(
-                                v_if="export_error",
-                                type="error",
-                                variant="tonal",
-                                density="compact",
-                                text=("export_error",),
-                                classes="mt-2",
-                            )
+
+                        with v3.VCard(variant="outlined"):
+                            with v3.VCardText():
+                                v3.VBtn(
+                                    "Run Export",
+                                    color="primary",
+                                    size="large",
+                                    block=True,
+                                    prepend_icon="mdi-play",
+                                    loading=("export_is_running",),
+                                    disabled=("export_is_running || !export_input_path",),
+                                    click=self.run_batch_export,
+                                    classes="mb-3",
+                                )
+                                with html.Div(v_if="export_is_running || export_progress_pct > 0"):
+                                    v3.VProgressLinear(
+                                        model_value=("export_progress_pct", 0),
+                                        color="primary",
+                                        height="8",
+                                        rounded=True,
+                                        classes="mb-1",
+                                    )
+                                    html.Div(
+                                        "{{ export_status_text }}",
+                                        classes="text-caption text-medium-emphasis mb-2",
+                                    )
+                                v3.VAlert(
+                                    v_if="export_success_msg",
+                                    type="success",
+                                    variant="tonal",
+                                    density="compact",
+                                    text=("export_success_msg",),
+                                    classes="mt-2",
+                                )
+                                v3.VAlert(
+                                    v_if="export_error",
+                                    type="error",
+                                    variant="tonal",
+                                    density="compact",
+                                    text=("export_error",),
+                                    classes="mt-2",
+                                )
+
+                    with html.Div(v_show="export_subtab === 'stats'"):
+                        with v3.VCard(variant="outlined", classes="mb-3"):
+                            with v3.VCardText(classes="py-3"):
+                                with v3.VRow(dense=True, align="center", classes="mb-2"):
+                                    with v3.VCol(cols="12", sm="7"):
+                                        v3.VTextField(
+                                            v_model=("batch_stats_report_dir", ""),
+                                            label="Optional Report Folder (for saving JSON/CSV/PNG/PDF)",
+                                            placeholder="Leave blank for <input>_stats/",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                    with v3.VCol(cols="auto"):
+                                        v3.VBtn(
+                                            "Browse...",
+                                            size="small",
+                                            variant="tonal",
+                                            prepend_icon="mdi-folder-open-outline",
+                                            click=(
+                                                self.open_file_browser,
+                                                "['batch_report_dir']",
+                                            ),
+                                        )
+                                    with v3.VCol(cols="auto"):
+                                        v3.VBtn(
+                                            "Save Report",
+                                            size="small",
+                                            variant="tonal",
+                                            color="secondary",
+                                            prepend_icon="mdi-content-save-outline",
+                                            disabled=("!has_batch_stats",),
+                                            click=self.save_batch_statistics_report,
+                                        )
+                                v3.VBtn(
+                                    "Evaluate Batch Statistics",
+                                    color="primary",
+                                    size="large",
+                                    block=True,
+                                    prepend_icon="mdi-chart-bell-curve-cumulative",
+                                    loading=("batch_stats_loading",),
+                                    disabled=("batch_stats_loading || !export_input_path",),
+                                    click=self.evaluate_batch_statistics,
+                                    classes="mb-2",
+                                )
+                                with html.Div(
+                                    v_if="batch_stats_loading || batch_stats_progress_pct > 0"
+                                ):
+                                    v3.VProgressLinear(
+                                        model_value=("batch_stats_progress_pct", 0),
+                                        color="primary",
+                                        height="8",
+                                        rounded=True,
+                                        classes="mb-1",
+                                    )
+                                    html.Div(
+                                        "{{ batch_stats_status_text }}",
+                                        classes="text-caption text-medium-emphasis",
+                                    )
+                                v3.VAlert(
+                                    v_if="batch_stats_report_msg",
+                                    type="success",
+                                    variant="tonal",
+                                    density="compact",
+                                    text=("batch_stats_report_msg",),
+                                    classes="mt-2",
+                                )
+
+                        self._build_statistics_panel(
+                            prefix="batch",
+                            metrics_key="batch_stats_summary",
+                            has_solver_key="false",
+                            refresh_cb=self.evaluate_batch_statistics,
+                            select_cell_cb=self.select_batch_cell_from_stats,
+                            show_scope_toggle=False,
+                            show_cell_summary_card=False,
+                        )
 
             # In-app server file/folder browser dialog
             with v3.VDialog(v_model=("fb_open", False), max_width="680"):
@@ -3193,6 +3815,8 @@ class KanamApp(TrameApp):
         has_solver_key: str,
         refresh_cb: Any,
         select_cell_cb: Any,
+        show_scope_toggle: bool = True,
+        show_cell_summary_card: bool = True,
     ) -> None:
         """Build the interactive statistical validation & metrics panel."""
         scope_key = f"{prefix}_stats_scope"
@@ -3204,7 +3828,10 @@ class KanamApp(TrameApp):
         sum_key = f"{prefix}_stats_summary"
         plots_key = f"{prefix}_stats_plots"
         per_cell_key = f"{prefix}_stats_per_cell"
+        fig_mode_key = f"{prefix}_stats_fig_mode"
+        fig_opts_key = f"{prefix}_stats_fig_opts"
         trigger_name = f"export_{prefix}_stats"
+        fig_trigger_name = f"export_{prefix}_stat_figure"
         fname_prefix_js = (
             f"({scope_key} === 'combined' ? 'combined_' + {count_key} + '_rves_stats' : 'cell_stats')"
         )
@@ -3213,27 +3840,28 @@ class KanamApp(TrameApp):
         with v3.VCard(variant="outlined", classes="mb-3"):
             with v3.VCardText(classes="py-2 px-3"):
                 with v3.VRow(align="center", dense=True):
-                    with v3.VCol(cols="auto"):
-                        with v3.VBtnToggle(
-                            v_model=(scope_key, "cell"),
-                            mandatory=True,
-                            density="compact",
-                            color="primary",
-                            variant="outlined",
-                        ):
-                            v3.VBtn(
-                                "Selected Cell",
-                                value="cell",
-                                size="small",
-                                prepend_icon="mdi-cube-outline",
-                            )
-                            v3.VBtn(
-                                f"Combined ({{{{ {count_key} }}}} RVEs)",
-                                value="combined",
-                                size="small",
-                                prepend_icon="mdi-chart-box-outline",
-                                disabled=(f"{count_key} <= 1",),
-                            )
+                    if show_scope_toggle:
+                        with v3.VCol(cols="auto"):
+                            with v3.VBtnToggle(
+                                v_model=(scope_key, "cell"),
+                                mandatory=True,
+                                density="compact",
+                                color="primary",
+                                variant="outlined",
+                            ):
+                                v3.VBtn(
+                                    "Selected Cell",
+                                    value="cell",
+                                    size="small",
+                                    prepend_icon="mdi-cube-outline",
+                                )
+                                v3.VBtn(
+                                    f"Combined ({{{{ {count_key} }}}} RVEs)",
+                                    value="combined",
+                                    size="small",
+                                    prepend_icon="mdi-chart-box-outline",
+                                    disabled=(f"{count_key} <= 1",),
+                                )
 
                     with v3.VCol(cols="auto"):
                         v3.VSelect(
@@ -3273,6 +3901,28 @@ class KanamApp(TrameApp):
                             variant="text",
                             click=refresh_cb,
                             title="Recompute Statistical Metrics",
+                        )
+
+                    with v3.VCol(cols="auto", classes="d-flex ga-1"):
+                        v3.VBtn(
+                            "Maximise All",
+                            size="x-small",
+                            variant="text",
+                            prepend_icon="mdi-arrow-expand-all",
+                            click=(
+                                self.set_all_stats_figures_mode,
+                                f"['{prefix}', 'maximised']",
+                            ),
+                        )
+                        v3.VBtn(
+                            "Minimise All",
+                            size="x-small",
+                            variant="text",
+                            prepend_icon="mdi-arrow-collapse-all",
+                            click=(
+                                self.set_all_stats_figures_mode,
+                                f"['{prefix}', 'minimised']",
+                            ),
                         )
 
                     v3.VSpacer()
@@ -3357,39 +4007,210 @@ class KanamApp(TrameApp):
                                 classes="text-caption text-medium-emphasis",
                             )
 
-        # Statistical Figures Grid
+        # Collapsible & Maximisable Statistical Figures Grid (defaulting to minimised)
         with v3.VRow(
             v_if=f"{plots_key}.voronoi || {plots_key}.nnd",
             dense=True,
             classes="mb-3",
         ):
-            plot_cards = [
-                ("Voronoi Spatial Homogeneity", f"{plots_key}.voronoi"),
-                ("Nearest Neighbour Distance PDF (NND1 & NND2)", f"{plots_key}.nnd"),
-                ("Nearest Neighbour Orientation CDF vs CSR", f"{plots_key}.orientation"),
-                ("Residual Ripley's K Function L(r) / R", f"{plots_key}.ripley"),
-                ("Radial Distribution Function G(r)", f"{plots_key}.rdf"),
+            plot_specs = [
+                (
+                    "voronoi",
+                    "Voronoi Spatial Homogeneity",
+                    f"{sum_key}.voronoi_cv_str",
+                    "show_particles",
+                    "Show Inclusions (2D)",
+                ),
+                (
+                    "nnd",
+                    "Nearest Neighbour Distance PDF (NND1 & NND2)",
+                    f"{sum_key}.nnd1_str",
+                    "show_nnd2",
+                    "Show NND2 Curve",
+                ),
+                (
+                    "orientation",
+                    "Nearest Neighbour Orientation CDF vs CSR",
+                    f"{sum_key}.orientation_str",
+                    "show_csr",
+                    "Show CSR Reference",
+                ),
+                (
+                    "ripley",
+                    "Residual Ripley's K Function L(r) / R",
+                    f"{sum_key}.l_tail_str",
+                    "show_csr",
+                    "Show CSR Reference",
+                ),
+                (
+                    "rdf",
+                    "Radial Distribution Function G(r)",
+                    f"{sum_key}.g_tail_str",
+                    "show_csr",
+                    "Show CSR Reference",
+                ),
             ]
-            for card_title, src_key in plot_cards:
-                with v3.VCol(v_if=src_key, cols="12", md="6"):
+            for fig_key, card_title, badge_expr, special_opt, special_label in plot_specs:
+                src_key = f"{plots_key}.{fig_key}"
+                mode_expr = f"({fig_mode_key}['{fig_key}'] || 'minimised')"
+                with v3.VCol(
+                    v_if=src_key,
+                    cols="12",
+                    md=(f"{mode_expr} === 'maximised' ? 12 : 6",),
+                ):
                     with v3.VCard(variant="outlined", classes="fill-height"):
-                        v3.VCardTitle(
-                            card_title,
-                            classes="text-subtitle-2 font-weight-bold py-2 px-3",
-                        )
-                        v3.VDivider()
-                        with v3.VCardText(classes="pa-2 d-flex justify-center bg-white"):
-                            html.Img(
-                                src=(src_key,),
-                                style="max-width: 100%; height: auto; object-fit: contain;",
-                            )
+                        with v3.VCardTitle(
+                            classes="text-subtitle-2 font-weight-bold py-2 px-3 d-flex align-center justify-space-between ga-1"
+                        ):
+                            with html.Div(
+                                classes="d-flex align-center ga-2 text-truncate",
+                                style="cursor: pointer; min-width: 0;",
+                                click=(
+                                    self.toggle_stats_figure,
+                                    f"['{prefix}', '{fig_key}', 'maximise']",
+                                ),
+                            ):
+                                v3.VIcon(
+                                    (
+                                        f"{mode_expr} === 'maximised' ? 'mdi-chevron-down' : 'mdi-chevron-right'",
+                                    ),
+                                    size="small",
+                                )
+                                html.Span(card_title, classes="text-truncate")
+                                v3.VChip(
+                                    "{{ " + badge_expr + " }}",
+                                    v_if=badge_expr,
+                                    size="x-small",
+                                    variant="tonal",
+                                    color="primary",
+                                )
+                            with html.Div(classes="d-flex align-center ga-1 flex-shrink-0"):
+                                v3.VBtn(
+                                    icon=(
+                                        f"{mode_expr} === 'maximised' ? 'mdi-arrow-collapse' : 'mdi-arrow-expand'",
+                                    ),
+                                    size="x-small",
+                                    variant="text",
+                                    title=(
+                                        f"{mode_expr} === 'maximised' ? 'Minimise figure' : 'Maximise figure in place'",
+                                    ),
+                                    click=(
+                                        self.toggle_stats_figure,
+                                        f"['{prefix}', '{fig_key}', 'maximise']",
+                                    ),
+                                )
+                                with v3.VMenu(location="bottom end"):
+                                    with v3.Template(v_slot_activator="{ props }"):
+                                        v3.VBtn(
+                                            icon="mdi-download",
+                                            size="x-small",
+                                            variant="text",
+                                            title="Download Figure",
+                                            v_bind="props",
+                                        )
+                                    with v3.VList(density="compact"):
+                                        for dl_label, dl_fmt, dl_mime in (
+                                            ("Download PNG", "png", "image/png"),
+                                            ("Download PDF", "pdf", "application/pdf"),
+                                            ("Download SVG", "svg", "image/svg+xml"),
+                                        ):
+                                            v3.VListItem(
+                                                title=dl_label,
+                                                prepend_icon="mdi-file-download-outline",
+                                                click=(
+                                                    f"utils.download({fname_prefix_js} + '_{fig_key}.{dl_fmt}', "
+                                                    f"trigger('{fig_trigger_name}', ['{fig_key}', '{dl_fmt}']), '{dl_mime}')"
+                                                ),
+                                            )
+                                with v3.VMenu(
+                                    location="bottom end",
+                                    close_on_content_click=False,
+                                ):
+                                    with v3.Template(v_slot_activator="{ props }"):
+                                        v3.VBtn(
+                                            icon="mdi-tune",
+                                            size="x-small",
+                                            variant="text",
+                                            title="Figure Options",
+                                            v_bind="props",
+                                        )
+                                    with v3.VCard(min_width="230", classes="pa-3"):
+                                        html.Div(
+                                            "Figure Options",
+                                            classes="text-caption font-weight-bold mb-2",
+                                        )
+                                        v3.VSwitch(
+                                            model_value=(
+                                                f"{fig_opts_key}['{fig_key}'].show_grid",
+                                            ),
+                                            update_modelValue=(
+                                                self.update_stats_figure_option,
+                                                f"['{prefix}', '{fig_key}', 'show_grid', $event]",
+                                            ),
+                                            label="Show Grid",
+                                            color="primary",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                        v3.VSwitch(
+                                            model_value=(
+                                                f"{fig_opts_key}['{fig_key}'].show_legend",
+                                            ),
+                                            update_modelValue=(
+                                                self.update_stats_figure_option,
+                                                f"['{prefix}', '{fig_key}', 'show_legend', $event]",
+                                            ),
+                                            label="Show Legend",
+                                            color="primary",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                        v3.VSwitch(
+                                            model_value=(
+                                                f"{fig_opts_key}['{fig_key}'].{special_opt}",
+                                            ),
+                                            update_modelValue=(
+                                                self.update_stats_figure_option,
+                                                f"['{prefix}', '{fig_key}', '{special_opt}', $event]",
+                                            ),
+                                            label=special_label,
+                                            color="primary",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                        v3.VSelect(
+                                            model_value=(
+                                                f"{fig_opts_key}['{fig_key}'].dpi",
+                                            ),
+                                            update_modelValue=(
+                                                self.update_stats_figure_option,
+                                                f"['{prefix}', '{fig_key}', 'dpi', $event]",
+                                            ),
+                                            items=([100, 130, 200, 300],),
+                                            label="Resolution (DPI)",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                            classes="mt-2",
+                                        )
+
+                        with html.Div(v_if=f"{mode_expr} === 'maximised'"):
+                            v3.VDivider()
+                            with v3.VCardText(
+                                classes="pa-2 d-flex justify-center bg-white"
+                            ):
+                                html.Img(
+                                    src=(src_key,),
+                                    style="max-width: 100%; max-height: 760px; height: auto; object-fit: contain;",
+                                )
 
         # Selected Cell detailed metadata / solver card
-        with html.Div(v_if=f"{scope_key} === 'cell'"):
-            self._build_metrics_card(
-                metrics_key=metrics_key,
-                has_solver_key=has_solver_key,
-            )
+        if show_cell_summary_card:
+            with html.Div(v_if=f"{scope_key} === 'cell'"):
+                self._build_metrics_card(
+                    metrics_key=metrics_key,
+                    has_solver_key=has_solver_key,
+                )
 
         # Combined Mode: Per-Cell Breakdown Table
         with v3.VCard(

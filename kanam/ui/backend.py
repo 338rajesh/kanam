@@ -46,15 +46,18 @@ from ..stats import (
     CellStatistics,
     compute_batch_statistics,
     compute_cell_statistics,
+    compute_statistics_from_paths,
     plot_batch_statistics,
     plot_cell_statistics,
     render_individual_stat_plots,
+    render_single_stat_plot,
     statistics_to_csv_bytes,
 )
 
 MIME_TYPES: dict[str, str] = {
     "csv": "text/csv",
     "png": "image/png",
+    "svg": "image/svg+xml",
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
     "pdf": "application/pdf",
@@ -893,6 +896,7 @@ def compute_ui_cell_statistics(
     seed: int | None = None,
     status: str | None = None,
     dpi: int = 130,
+    plot_options: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[CellStatistics, dict[str, Any], dict[str, str]]:
     """
     Compute single-cell statistical metrics and render PNG plot data URLs for the UI.
@@ -907,7 +911,9 @@ def compute_ui_cell_statistics(
         seed=seed,
         status=status,
     )
-    raw_plots = render_individual_stat_plots(stats_obj, cell=cell, dpi=dpi)
+    raw_plots = render_individual_stat_plots(
+        stats_obj, cell=cell, dpi=dpi, plot_options=plot_options
+    )
     plot_urls = {k: bytes_to_data_url(v) for k, v in raw_plots.items()}
     summary = format_ui_statistics_summary(stats_obj)
     return stats_obj, summary, plot_urls
@@ -923,6 +929,7 @@ def compute_ui_batch_statistics(
     seeds: Sequence[int | None] | None = None,
     statuses: Sequence[str | None] | None = None,
     dpi: int = 130,
+    plot_options: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[BatchStatistics, dict[str, Any], dict[str, str], list[dict[str, Any]]]:
     """
     Compute combined multi-RVE statistical metrics and plot data URLs for the UI.
@@ -937,11 +944,100 @@ def compute_ui_batch_statistics(
         statuses=statuses,
         store_per_cell=True,
     )
-    raw_plots = render_individual_stat_plots(batch_stats, cell=None, dpi=dpi)
+    raw_plots = render_individual_stat_plots(
+        batch_stats, cell=None, dpi=dpi, plot_options=plot_options
+    )
     plot_urls = {k: bytes_to_data_url(v) for k, v in raw_plots.items()}
     summary = format_ui_statistics_summary(batch_stats)
     per_cell_rows = _format_per_cell_table_rows(batch_stats)
     return batch_stats, summary, plot_urls, per_cell_rows
+
+
+def compute_ui_statistics_from_path(
+    input_path: str | Path,
+    *,
+    indices: Sequence[int] | None = None,
+    custom_shapes: Sequence[str | Path] | None = None,
+    periodic: bool | None = None,
+    r_max: float | None = None,
+    n_bins: int = 60,
+    num_workers: int = 1,
+    dpi: int = 130,
+    plot_options: dict[str, dict[str, Any]] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> tuple[CellStatistics | BatchStatistics, dict[str, Any], dict[str, str], list[dict[str, Any]]]:
+    """
+    Evaluate single-cell or combined batch statistics directly from a local file path.
+
+    Intended for streaming ``.jsonl`` batches (or saved ``.json``/``.yaml``/``.pkl``
+    bundles) without loading the entire file through browser WebSocket uploads.
+    """
+    path = Path(str(input_path).strip()).expanduser()
+    if not path.exists():
+        raise FileNotFoundError(f"Input path not found: {path}")
+
+    stats_obj = compute_statistics_from_paths(
+        [path],
+        indices=indices,
+        custom_shapes=custom_shapes,
+        periodic=periodic,
+        r_max=r_max,
+        n_bins=n_bins,
+        num_workers=num_workers,
+        store_per_cell=True,
+        on_progress=on_progress,
+    )
+    cell_for_voronoi: Cell | None = None
+    if isinstance(stats_obj, CellStatistics):
+        try:
+            loaded = load_cells_from_path(path, custom_shapes=custom_shapes)
+            if loaded:
+                target_pos = indices[0] if indices else 0
+                if 0 <= target_pos < len(loaded):
+                    cell_for_voronoi = loaded[target_pos]["cell"]
+        except Exception:
+            cell_for_voronoi = None
+        per_cell_rows = []
+    else:
+        per_cell_rows = _format_per_cell_table_rows(stats_obj)
+
+    raw_plots = render_individual_stat_plots(
+        stats_obj,
+        cell=cell_for_voronoi,
+        dpi=dpi,
+        plot_options=plot_options,
+    )
+    plot_urls = {k: bytes_to_data_url(v) for k, v in raw_plots.items()}
+    summary = format_ui_statistics_summary(stats_obj)
+    return stats_obj, summary, plot_urls, per_cell_rows
+
+
+def render_ui_single_stat_plot(
+    stats_obj: CellStatistics | BatchStatistics,
+    plot_key: str,
+    *,
+    cell: Cell | None = None,
+    fmt: str = "png",
+    options: dict[str, Any] | None = None,
+) -> tuple[bytes, str]:
+    """
+    Render a single statistical validation figure in ``png``, ``pdf``, or ``svg``.
+    """
+    opts = options or {}
+    fmt_l = str(fmt).lower().lstrip(".")
+    data = render_single_stat_plot(
+        stats_obj,
+        plot_key,
+        cell=cell,
+        fmt=fmt_l,
+        dpi=int(opts.get("dpi", 130)),
+        show_grid=bool(opts.get("show_grid", True)),
+        show_legend=bool(opts.get("show_legend", True)),
+        show_particles=bool(opts.get("show_particles", True)),
+        show_nnd2=bool(opts.get("show_nnd2", True)),
+        show_csr=bool(opts.get("show_csr", True)),
+    )
+    return data, MIME_TYPES.get(fmt_l, "application/octet-stream")
 
 
 def export_statistics_bytes(
@@ -1344,6 +1440,73 @@ def load_cell_from_bytes(
         custom_shape_filename=custom_shape_filename,
         custom_shape_code=custom_shape_code,
     )[0]["cell"]
+
+
+def load_cells_from_path(
+    file_path: str | Path,
+    *,
+    custom_shapes: Sequence[str | Path] | None = None,
+    custom_shape_filename: str | None = None,
+    custom_shape_code: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Load one or more saved ``Cell`` instances from a local file path.
+
+    Supports ``.json``, ``.jsonl``, ``.yaml``, ``.yml``, ``.pkl``, and ``.pickle``.
+    """
+    from ..batch import iter_batch_jsonl
+
+    path = Path(str(file_path).strip()).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"File not found: {path}")
+
+    for cs_path in custom_shapes or ():
+        cs = Path(str(cs_path).strip()).expanduser()
+        if cs.is_file():
+            ShapeRegistry.load_file(cs)
+
+    if custom_shape_code and custom_shape_code.strip():
+        with tempfile.TemporaryDirectory() as tmp:
+            _materialize_custom_shapes(
+                Path(tmp),
+                custom_shape_filename=custom_shape_filename,
+                custom_shape_code=custom_shape_code,
+            )
+
+    ext = path.suffix.lower()
+    if ext == ".jsonl":
+        entries: list[dict[str, Any]] = []
+        for pos, rec in enumerate(iter_batch_jsonl(path)):
+            if isinstance(rec, dict) and "cell" in rec and "domain" not in rec:
+                entries.append(
+                    {
+                        "index": int(rec.get("index", pos)),
+                        "seed": rec.get("seed"),
+                        "status": rec.get("status"),
+                        "cell": Cell.from_dict(rec["cell"]),
+                    }
+                )
+            else:
+                entries.append(
+                    {
+                        "index": pos,
+                        "seed": None,
+                        "status": None,
+                        "cell": Cell.from_dict(rec),
+                    }
+                )
+        if not entries:
+            raise ValueError(f"JSONL file '{path}' is empty.")
+        return entries
+
+    return [
+        {
+            "index": 0,
+            "seed": None,
+            "status": None,
+            "cell": Cell.load(path),
+        }
+    ]
 
 
 def inspect_export_source(
