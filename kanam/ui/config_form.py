@@ -15,6 +15,7 @@ import inspect
 from typing import Any
 
 import yaml
+from scipy import stats
 
 from ..config import ALLOWABLE_EXPORT_FORMATS
 from ..registry import ShapeRegistry
@@ -64,15 +65,56 @@ EXPORT_FORMAT_OPTIONS: list[str] = [
     if fmt in ALLOWABLE_EXPORT_FORMATS
 ]
 
-DISTRIBUTION_OPTIONS: list[str] = [
+REGULAR_DISTRIBUTIONS: tuple[str, ...] = (
     "uniform",
     "norm",
-    "lognorm",
-    "truncnorm",
-    "gamma",
-    "beta",
-    "weibull_min",
+    "halfnorm",
     "expon",
+    "rayleigh",
+    "laplace",
+    "logistic",
+)
+
+
+def discover_scipy_distributions() -> tuple[list[str], list[str]]:
+    """
+    Discover all ``scipy.stats`` continuous distributions compatible with
+    Kanam's ``<dist>(loc, scale)`` signature (i.e. ``numargs == 0``).
+
+    Returns
+    -------
+    tuple[list[str], list[str]]
+        ``(regular_distributions, rare_distributions)`` lists.
+    """
+    available: set[str] = set()
+    for name in dir(stats):
+        obj = getattr(stats, name, None)
+        if isinstance(obj, stats.rv_continuous) and getattr(obj, "numargs", -1) == 0:
+            available.add(name)
+
+    regular = [d for d in REGULAR_DISTRIBUTIONS if d in available]
+    rare = sorted(d for d in available if d not in regular)
+    return regular, rare
+
+
+_REGULAR_DISTS, _RARE_DISTS = discover_scipy_distributions()
+
+DISTRIBUTION_OPTIONS: list[str] = [*_REGULAR_DISTS, *_RARE_DISTS]
+
+PARAM_TYPE_OPTIONS: list[dict[str, Any]] = [
+    {"title": "Constant", "value": "Constant"},
+    {
+        "title": "— Regular Distributions —",
+        "value": "__hdr_regular__",
+        "props": {"disabled": True},
+    },
+    *[{"title": d, "value": d} for d in _REGULAR_DISTS],
+    {
+        "title": "— All scipy.stats —",
+        "value": "__hdr_rare__",
+        "props": {"disabled": True},
+    },
+    *[{"title": d, "value": d} for d in _RARE_DISTS],
 ]
 
 _ANGLE_PARAM_KEYS: frozenset[str] = frozenset(

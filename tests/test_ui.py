@@ -711,7 +711,9 @@ def test_ui_batch_export_tab_inspect_preview_and_run(tmp_path):
 
     server = get_server(name="test_ui_export_tab", client_type="vue3")
     app = create_app(server=server)
-    assert "Batch Export" in app.ui.html
+    assert "Generator" in app.ui.html
+    assert "Inspector" in app.ui.html
+    assert "Exporter" in app.ui.html
     assert "Equivalent CLI Command" in app.ui.html
 
     # 1) Unpack .npz -> PNGs
@@ -791,8 +793,9 @@ def test_ui_statistics_metrics_tabs_single_and_combined():
     assert "html-error" not in html_str
     assert "studio_subtab" in html_str
     assert "inspector_subtab" in html_str
-    assert "Voronoi Spatial Homogeneity" in html_str
-    assert "Radial Distribution Function G(r)" in html_str
+    plot_titles = {item["title"] for item in app.state.studio_stats_plot_items}
+    assert "Voronoi Spatial Homogeneity" in plot_titles
+    assert "Radial Distribution Function G(r)" in plot_titles
 
     # 1) Generate Studio: 2-cell multiphase preset -> Selected Cell & Combined metrics
     app.load_preset("periodic_multiphase", go_to_studio=True)
@@ -955,50 +958,42 @@ def test_ui_metrics_per_figure_collapse_maximise_download_and_options():
     pytest.importorskip("trame_vuetify")
     from trame.app import get_server
 
-    from kanam.stats import STAT_PLOT_KEYS
     from kanam.ui.app import create_app
 
     server = get_server(name="test_metrics_fig_controls", client_type="vue3")
     app = create_app(server=server)
 
-    # All metrics panels default every figure to minimised state
+    # All metrics panels default to showing voronoi and closed popout dialog
     for prefix in ("studio", "inspector", "batch"):
-        modes = app.state[f"{prefix}_stats_fig_mode"]
-        assert set(modes.keys()) == set(STAT_PLOT_KEYS)
-        assert all(v == "minimised" for v in modes.values())
+        assert app.state[f"{prefix}_stats_active_fig"] == "voronoi"
+        assert app.state[f"{prefix}_stats_popout"] is False
 
     html_str = app.ui.html
-    assert "Maximise All" in html_str
-    assert "Minimise All" in html_str
-    assert "Expand All" not in html_str
+    assert "Maximise All" not in html_str
+    assert "Minimise All" not in html_str
+    assert "Minimise figure" not in html_str
+    assert "Diagnostic Plot" in html_str
+    assert "Export Cell" in html_str
+    assert "Export Metrics" in html_str
+    assert "Maximise figure" in html_str
     assert "Figure Options" in html_str
     assert "Download SVG" in html_str
+    # Diagnostic Plot and Cell Summary live side-by-side inside the two-column row
+    assert html_str.index("Diagnostic Plot") < html_str.index("Cell Summary")
 
     app.load_preset("periodic_multiphase", go_to_studio=True)
     app.preview_initial()
     app.state.studio_subtab = "metrics"
     app.refresh_studio_statistics()
 
-    # Still minimised by default even after computing stats
-    assert app.state.studio_stats_fig_mode["voronoi"] == "minimised"
+    # Selecting another figure via the dropdown updates active figure state
+    app.select_stats_figure("studio", "nnd")
+    assert app.state.studio_stats_active_fig == "nnd"
 
-    # Toggle minimised <-> maximised in place
-    app.toggle_stats_figure("studio", "voronoi", "maximise")
-    assert app.state.studio_stats_fig_mode["voronoi"] == "maximised"
-    app.toggle_stats_figure("studio", "voronoi", "maximise")
-    assert app.state.studio_stats_fig_mode["voronoi"] == "minimised"
-
-    # Maximise All / Minimise All
-    app.set_all_stats_figures_mode("studio", "maximised")
-    assert all(v == "maximised" for v in app.state.studio_stats_fig_mode.values())
-    app.set_all_stats_figures_mode("studio", "minimised")
-    assert all(v == "minimised" for v in app.state.studio_stats_fig_mode.values())
-
-    # Changing a per-figure option re-renders that figure and auto-maximises it from minimised
+    # Changing a per-figure option re-renders that figure in place
     old_nnd_url = app.state.studio_stats_plots["nnd"]
     app.update_stats_figure_option("studio", "nnd", "show_nnd2", False)
     assert app.state.studio_stats_fig_opts["nnd"]["show_nnd2"] is False
-    assert app.state.studio_stats_fig_mode["nnd"] == "maximised"
     assert app.state.studio_stats_plots["nnd"] != old_nnd_url
 
     app.update_stats_figure_option("studio", "voronoi", "show_particles", False)
@@ -1062,7 +1057,7 @@ def test_ui_batch_statistics_jsonl_and_inspector_local_path(tmp_path):
     assert app.state.batch_cell_count == 3
     assert app.state.batch_stats_summary["scope"] == "combined"
     assert len(app.state.batch_stats_per_cell) == 3
-    assert all(v == "minimised" for v in app.state.batch_stats_fig_mode.values())
+    assert app.state.batch_stats_active_fig == "voronoi"
 
     # Export combined and individual figure reports from Batch Statistics
     b_json = json.loads(app.export_batch_stats("json").decode("utf-8"))
@@ -1165,10 +1160,38 @@ def test_studio_widget_builder_and_yaml_sync():
     app.state.ready()
     html_str = app.ui.html
     assert "html-error" not in html_str
+    assert app.state.ui_theme == "dark"
+    assert app.state.active_page == "home"
+    assert ':theme="ui_theme"' in html_str
+    assert ':mandatory="false"' in html_str
+    assert "active_page === 'home' ? null : active_page" in html_str
+    assert "active_page = ($event || active_page)" in html_str
+    assert "if ($event)" not in html_str
+    assert "mdi-weather-night" in html_str
+    assert "mdi-weather-sunny" in html_str
+    assert "VAppBarNavIcon" not in html_str
+    assert "@click=\"active_page = 'home'\"" in html_str
+    assert "value=\"home\"" not in html_str
+    assert "2D Shapes:" not in html_str
+    assert "3D Shapes:" not in html_str
+    assert "Quick-Start Presets" not in html_str
+    assert html_str.index("2x2 Periodic Tile") < html_str.index("sf-viewport-canvas")
+    assert html_str.index("Download All (.zip)") < html_str.index("sf-viewport-canvas")
+    assert "Generate" in html_str
+    assert "Run Optimise" not in html_str
+    assert html_str.index("Preview Initial") < html_str.index("Custom / Select preset...")
+    assert "VAutocomplete" in html_str
+    assert "rayleigh" in str(app.state.cfg_param_type_options)
+    opt_values = [o["value"] for o in app.state.cfg_param_type_options]
+    assert opt_values[0] == "Constant"
+    assert opt_values.index("uniform") < opt_values.index("anglit")
+    assert "VChipGroup" not in html_str
+    assert "Diagnostic Plot" in html_str
+    assert "studio_stats_active_fig" in html_str
     assert app.state.studio_config_mode == "form"
     assert app.state.studio_config_tab == "shapes"
     assert "studio_config_mode === 'form' ? 'YAML' : 'Widgets'" in html_str
-    for tab_label in ("Meta", "Domain", "Shapes", "Packing", "Solver", "Export"):
+    for tab_label in ("Setup", "Shapes", "Solver", "Export"):
         assert tab_label in html_str
     assert "Add Phase" in html_str
     assert "Volume Fraction" in html_str
@@ -1199,10 +1222,9 @@ def test_studio_widget_builder_and_yaml_sync():
         "major_axis_angle",
     ]
     app.update_shape_vf(1, 0.25)
-    app.update_shape_param_mode(0, 0, "constant")
+    app.update_shape_param_type(0, 0, "Constant")
     app.update_shape_param_field(0, 0, "value", 1.25)
-    app.update_shape_param_mode(1, 0, "distribution")
-    app.update_shape_param_field(1, 0, "dist", "norm")
+    app.update_shape_param_type(1, 0, "norm")
     app.update_shape_param_field(1, 0, "loc", 2.0)
     app.update_shape_param_field(1, 0, "scale", 0.2)
     assert app.state.cfg_total_vf == pytest.approx(0.6)

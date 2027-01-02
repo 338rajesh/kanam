@@ -2,9 +2,9 @@
 Reusable Viewport Panel Components for the Kanam Trame UI.
 ===============================================================
 
-Provides both the 2D Matplotlib/rasterized viewport panel and the interactive
-3D PyVista (``trame-pyvista``) viewport panel shared across Generate Studio and
-Cell Inspector.
+Provides minimalist 2D Matplotlib/rasterized and interactive 3D PyVista
+(``trame-pyvista``) viewport panels with compact top-docked dropdown
+controls and dynamically expanding canvas areas.
 """
 
 from __future__ import annotations
@@ -25,73 +25,27 @@ def build_2d_viewport(
     circles_state_key: str = "view_contact_circles",
     show_extrude_btn: bool = True,
     fullscreen_state_key: str = "view_fullscreen_2d",
-    empty_message: str = "Load a configuration and click 'Preview Initial' or 'Run Optimise' to render a unit cell.",
+    empty_message: str = "Load a configuration and click 'Preview Initial' or 'Generate' to render a unit cell.",
     on_render_refresh: Callable[[], None] | None = None,
 ) -> None:
     """
     Build the 2D unit-cell visualization viewport inside the current Vuetify context.
-
-    Parameters
-    ----------
-    image_state_key : str
-        Trame state key holding the base64 PNG ``data:image/png;base64,...`` URL.
-    mode_state_key : str or None, optional
-        Optional Trame state key controlling view mode
-        (``'final'``, ``'initial'``, or ``'side_by_side'``).
-    has_initial_key : str or None, optional
-        Optional state key indicating whether an initial cell snapshot exists.
-    tile_state_key : str, optional
-        State key toggling 2x2 periodic seam tiling (default: ``'view_periodic_tile'``).
-    circles_state_key : str, optional
-        State key toggling contact-circle overlay rendering
-        (default: ``'view_contact_circles'``).
-    show_extrude_btn : bool, optional
-        Whether to show a quick ``3D Extrude`` shortcut button (default: True).
-    empty_message : str, optional
-        Placeholder message displayed before any cell has been rendered.
-    on_render_refresh : callable, optional
-        Optional refresh button callback.
     """
     with v3.VCard(
         variant="outlined",
         classes=(
-            f"['mb-3', 'sf-viewport-card', {fullscreen_state_key} ? 'sf-viewport-maximized' : '']",
+            f"['mb-0', 'kanam-surface', 'sf-viewport-card', {fullscreen_state_key} ? 'sf-viewport-maximized' : '']",
         ),
+        style="display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;",
     ):
-        # Image canvas / placeholder at top
-        with v3.VCardText(
-            classes="d-flex align-center justify-center pa-4 sf-viewport-canvas",
-            style=(
-                f"{fullscreen_state_key} "
-                "? 'flex: 1 1 auto; height: calc(100vh - 68px); min-height: 0; background-color: #f8fafc;' "
-                ": 'min-height: 460px; background-color: #f8fafc;'",
-            ),
-        ):
-            html.Img(
-                v_if=image_state_key,
-                src=(image_state_key,),
-                classes="sf-viewport-img",
-                style=(
-                    f"{fullscreen_state_key} "
-                    "? 'max-width: 100%; max-height: calc(100vh - 96px); object-fit: contain; border-radius: 6px; box-shadow: 0 2px 10px rgba(0,0,0,0.08);' "
-                    ": 'max-width: 100%; max-height: 540px; object-fit: contain; border-radius: 6px; box-shadow: 0 2px 10px rgba(0,0,0,0.08);'",
-                ),
-            )
-            with v3.VSheet(
-                v_else=True,
-                color="transparent",
-                classes="text-center pa-8 text-medium-emphasis",
-            ):
-                v3.VIcon("mdi-cube-outline", size="48", classes="mb-3")
-                html.Div(empty_message, classes="text-body-2")
-
-        v3.VDivider()
-
-        # All 2D viewport controls at the bottom
-        with v3.VCardText(classes="py-2 px-3"):
+        # Single clean top control bar
+        with v3.VCardText(classes="py-2 px-3", style="flex: 0 0 auto;"):
             with v3.VRow(align="center", dense=True):
                 if mode_state_key is not None:
-                    with v3.VCol(cols="auto"):
+                    with v3.VCol(
+                        v_if=has_initial_key if has_initial_key else True,
+                        cols="auto",
+                    ):
                         with v3.VBtnToggle(
                             v_model=(mode_state_key, "final"),
                             mandatory=True,
@@ -99,11 +53,11 @@ def build_2d_viewport(
                             color="primary",
                             variant="outlined",
                         ):
-                            v3.VBtn("Final", value="final", size="small")
+                            v3.VBtn("Final", value="final", size="x-small")
                             v3.VBtn(
                                 "Initial",
                                 value="initial",
-                                size="small",
+                                size="x-small",
                                 disabled=(
                                     f"!{has_initial_key}" if has_initial_key else False,
                                 ),
@@ -111,27 +65,42 @@ def build_2d_viewport(
                             v3.VBtn(
                                 "Side-by-Side",
                                 value="side_by_side",
-                                size="small",
+                                size="x-small",
                                 disabled=(
                                     f"!{has_initial_key}" if has_initial_key else False,
                                 ),
                             )
 
-                with v3.VCol(cols="auto", classes="d-flex flex-wrap align-center ga-4 ml-2"):
-                    v3.VSwitch(
-                        v_model=(tile_state_key, False),
-                        label="2x2 Periodic Tile",
-                        density="compact",
-                        color="primary",
-                        hide_details=True,
-                    )
-                    v3.VSwitch(
-                        v_model=(circles_state_key, False),
-                        label="Contact Circles",
-                        density="compact",
-                        color="secondary",
-                        hide_details=True,
-                    )
+                with v3.VCol(cols="auto", classes="ml-1"):
+                    with v3.VMenu(
+                        location="bottom start",
+                        close_on_content_click=False,
+                    ):
+                        with v3.Template(v_slot_activator="{ props }"):
+                            v3.VBtn(
+                                "Display",
+                                size="small",
+                                variant="text",
+                                prepend_icon="mdi-tune-variant",
+                                append_icon="mdi-chevron-down",
+                                v_bind="props",
+                            )
+                        with v3.VCard(min_width="220", classes="pa-3"):
+                            v3.VSwitch(
+                                v_model=(tile_state_key, False),
+                                label="2x2 Periodic Tile",
+                                density="compact",
+                                color="primary",
+                                hide_details=True,
+                                classes="mb-1",
+                            )
+                            v3.VSwitch(
+                                v_model=(circles_state_key, False),
+                                label="Contact Circles",
+                                density="compact",
+                                color="secondary",
+                                hide_details=True,
+                            )
 
                 v3.VSpacer()
                 if show_extrude_btn:
@@ -139,7 +108,7 @@ def build_2d_viewport(
                         v3.VBtn(
                             "Extrude 3D",
                             size="small",
-                            variant="tonal",
+                            variant="text",
                             color="primary",
                             prepend_icon="mdi-cube-scan",
                             disabled=(f"!{image_state_key}",),
@@ -166,6 +135,39 @@ def build_2d_viewport(
                         title="Toggle Fullscreen",
                     )
 
+        v3.VDivider()
+
+        # Image canvas / placeholder expanding dynamically to bottom
+        with v3.VCardText(
+            classes="d-flex align-center justify-center pa-4 sf-viewport-canvas",
+            style=(
+                f"{fullscreen_state_key} "
+                "? 'flex: 1 1 auto; min-height: 0;' "
+                ": 'flex: 1 1 auto; min-height: 460px;'",
+            ),
+        ):
+            html.Img(
+                v_if=image_state_key,
+                src=(image_state_key,),
+                classes="sf-viewport-img",
+                style=(
+                    f"{fullscreen_state_key} "
+                    "? 'max-width: 100%; max-height: calc(100vh - 96px); object-fit: contain; border-radius: 6px;' "
+                    ": 'max-width: 100%; max-height: calc(100vh - 220px); object-fit: contain; border-radius: 6px;'",
+                ),
+            )
+            with v3.VSheet(
+                v_else=True,
+                color="transparent",
+                classes="text-center pa-8 text-medium-emphasis",
+            ):
+                v3.VIcon("mdi-cube-outline", size="36", color="grey-lighten-1", classes="mb-2")
+                html.Div(
+                    empty_message,
+                    classes="text-body-2",
+                    style="max-width: 340px; margin: 0 auto;",
+                )
+
 
 def build_3d_viewport(
     *,
@@ -190,54 +192,6 @@ def build_3d_viewport(
 ) -> dict[str, Callable[..., Any]] | None:
     """
     Build the interactive 3D PyVista viewport inside the current Vuetify context.
-
-    Falls back cleanly to an informational placeholder if ``pyvista`` or
-    ``trame-pyvista`` is not installed.
-
-    Parameters
-    ----------
-    plotter : pyvista.Plotter or None
-        Off-screen PyVista plotter instance bound to the Trame scene.
-    mode_state_key : str or None, optional
-        Optional state key switching between ``'final'`` and ``'initial'`` 3D cells.
-    has_initial_key : str or None, optional
-        Optional state key indicating whether an initial 3D cell exists.
-    tile_state_key : str, optional
-        State key toggling 2x2x2 (3D) or 2x2 (extruded 2D) periodic tiling.
-    box_state_key : str, optional
-        State key toggling the bounding cuboid wireframe.
-    matrix_state_key : str, optional
-        State key toggling the translucent base matrix region inside the bounding box.
-    matrix_opacity_state_key : str, optional
-        State key controlling matrix opacity in ``[0.05, 1.0]`` (default: 1.0).
-    clip_state_key : str, optional
-        State key toggling trimming of inclusions protruding outside the bounding box.
-    slice_axis_state_key : str, optional
-        State key selecting planar slice axis (``'off'``, ``'x'``, ``'y'``, ``'z'``).
-    slice_pos_state_key : str, optional
-        State key controlling normalized slice plane position in ``[0, 1]``.
-    slice_mode_state_key : str, optional
-        State key toggling ``'cutaway'`` vs. ``'section'`` slice mode.
-    bg_state_key : str, optional
-        State key selecting the 3D viewport background color.
-    opacity_state_key : str, optional
-        State key controlling inclusion opacity.
-    has_scene_key : str, optional
-        State key indicating whether a 3D scene has been populated.
-    extrude_thickness_key : str or None, optional
-        Optional state key specifying extrusion thickness along ``+Z`` when
-        viewing a 2D cell in 3D mode.
-    is_extruded_key : str or None, optional
-        Optional boolean state key indicating the active 3D scene is an
-        extruded 2D cell.
-    on_render_refresh : callable, optional
-        Optional refresh callback.
-
-    Returns
-    -------
-    dict or None
-        Dictionary containing ``'update'`` and ``'reset_camera'`` callbacks
-        if ``trame_pyvista`` is available, otherwise None.
     """
     try:
         from trame_pyvista.ui import plotter_ui
@@ -252,49 +206,18 @@ def build_3d_viewport(
     with v3.VCard(
         variant="outlined",
         classes=(
-            f"['mb-3', 'sf-viewport-card', {fullscreen_state_key} ? 'sf-viewport-maximized' : '']",
+            f"['mb-0', 'kanam-surface', 'sf-viewport-card', {fullscreen_state_key} ? 'sf-viewport-maximized' : '']",
         ),
+        style="display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;",
     ):
-        # Interactive 3D PyVista canvas at top
-        with v3.VCardText(
-            classes="pa-0 sf-viewport-canvas",
-            style=(
-                f"{fullscreen_state_key} "
-                "? 'flex: 1 1 auto; height: calc(100vh - 155px); position: relative;' "
-                ": 'height: 500px; position: relative;'",
-            ),
-        ):
-            view = plotter_ui(
-                plotter,
-                mode="trame",
-                default_server_rendering=False,
-                add_menu=True,
-                collapse_menu=True,
-            )
-            def _sync_widgets_and_update(*args: Any, **kwargs: Any) -> Any:
-                active_widgets = [
-                    ren.axes_widget
-                    for ren in plotter.renderers
-                    if getattr(ren, "axes_widget", None) is not None
-                ]
-                view._widgets = active_widgets
-                kwargs.setdefault("widgets", active_widgets)
-                return view.update(*args, **kwargs)
-
-            view_hooks: dict[str, Any] = {
-                "update": _sync_widgets_and_update,
-                "reset_camera": view.reset_camera,
-                "get_widgets": view.get_widgets,
-            }
-
-        v3.VDivider()
-
-        # All 3D controls docked cleanly at the bottom
-        with v3.VCardText(classes="py-2 px-3"):
-            # Row 1: Mode, Geometry Toggles & Quick Actions
+        # Single clean top control bar with Display & Slice dropdown menus
+        with v3.VCardText(classes="py-2 px-3", style="flex: 0 0 auto;"):
             with v3.VRow(align="center", dense=True):
                 if mode_state_key is not None:
-                    with v3.VCol(cols="auto"):
+                    with v3.VCol(
+                        v_if=has_initial_key if has_initial_key else True,
+                        cols="auto",
+                    ):
                         with v3.VBtnToggle(
                             v_model=(mode_state_key, "final"),
                             mandatory=True,
@@ -302,194 +225,257 @@ def build_3d_viewport(
                             color="primary",
                             variant="outlined",
                         ):
-                            v3.VBtn("Final", value="final", size="small")
+                            v3.VBtn("Final", value="final", size="x-small")
                             v3.VBtn(
                                 "Initial",
                                 value="initial",
-                                size="small",
+                                size="x-small",
                                 disabled=(
                                     f"!{has_initial_key}" if has_initial_key else False,
                                 ),
                             )
 
-                with v3.VCol(cols="auto", classes="d-flex flex-wrap align-center ga-3 ml-2"):
-                    v3.VSwitch(
-                        v_model=(tile_state_key, False),
-                        label="Periodic Tile",
-                        density="compact",
-                        color="primary",
-                        hide_details=True,
-                    )
-                    v3.VSwitch(
-                        v_model=(box_state_key, True),
-                        label="Domain Box",
-                        density="compact",
-                        color="secondary",
-                        hide_details=True,
-                    )
-                    v3.VSwitch(
-                        v_model=(matrix_state_key, True),
-                        label="Matrix",
-                        density="compact",
-                        color="info",
-                        hide_details=True,
-                    )
-                    v3.VSwitch(
-                        v_model=(clip_state_key, True),
-                        label="Trim to Box",
-                        density="compact",
-                        color="primary",
-                        hide_details=True,
-                    )
+                # Display dropdown (toggles, opacities, background, 2D extrusion thickness)
+                with v3.VCol(cols="auto", classes="ml-1"):
+                    with v3.VMenu(
+                        location="bottom start",
+                        close_on_content_click=False,
+                    ):
+                        with v3.Template(v_slot_activator="{ props }"):
+                            v3.VBtn(
+                                "Display",
+                                size="small",
+                                variant="text",
+                                prepend_icon="mdi-tune-variant",
+                                append_icon="mdi-chevron-down",
+                                v_bind="props",
+                            )
+                        with v3.VCard(min_width="290", classes="pa-3"):
+                            v3.VSwitch(
+                                v_model=(tile_state_key, False),
+                                label="Periodic Tile",
+                                density="compact",
+                                color="primary",
+                                hide_details=True,
+                                classes="mb-1",
+                            )
+                            v3.VSwitch(
+                                v_model=(box_state_key, True),
+                                label="Domain Box",
+                                density="compact",
+                                color="secondary",
+                                hide_details=True,
+                                classes="mb-1",
+                            )
+                            v3.VSwitch(
+                                v_model=(matrix_state_key, True),
+                                label="Matrix",
+                                density="compact",
+                                color="info",
+                                hide_details=True,
+                                classes="mb-1",
+                            )
+                            v3.VSwitch(
+                                v_model=(clip_state_key, True),
+                                label="Trim to Box",
+                                density="compact",
+                                color="primary",
+                                hide_details=True,
+                                classes="mb-2",
+                            )
+                            v3.VDivider(classes="mb-2")
+                            v3.VSlider(
+                                v_model=(opacity_state_key, 1.0),
+                                min=0.15,
+                                max=1.0,
+                                step=0.05,
+                                label="Inclusions Opacity",
+                                density="compact",
+                                hide_details=True,
+                                classes="mb-2",
+                            )
+                            v3.VSlider(
+                                v_model=(matrix_opacity_state_key, 1.0),
+                                min=0.05,
+                                max=1.0,
+                                step=0.05,
+                                label="Matrix Opacity",
+                                disabled=(f"!{matrix_state_key}",),
+                                density="compact",
+                                hide_details=True,
+                                classes="mb-3",
+                            )
+                            v3.VSelect(
+                                v_model=(bg_state_key, "#ffffff"),
+                                items=(
+                                    [
+                                        {"title": "Charcoal", "value": "#141820"},
+                                        {"title": "Black", "value": "#000000"},
+                                        {"title": "Slate", "value": "#334155"},
+                                        {"title": "Light Gray", "value": "#e2e8f0"},
+                                        {"title": "White", "value": "#ffffff"},
+                                    ],
+                                ),
+                                item_title="title",
+                                item_value="value",
+                                label="Background",
+                                variant="outlined",
+                                density="compact",
+                                hide_details=True,
+                            )
+                            if extrude_thickness_key is not None and is_extruded_key is not None:
+                                v3.VTextField(
+                                    v_if=is_extruded_key,
+                                    v_model=(extrude_thickness_key, 1.0),
+                                    label="Thickness (Z)",
+                                    type="number",
+                                    min=0.05,
+                                    step=0.25,
+                                    variant="outlined",
+                                    density="compact",
+                                    hide_details=True,
+                                    classes="mt-2",
+                                )
+
+                # Slice dropdown
+                with v3.VCol(cols="auto"):
+                    with v3.VMenu(
+                        location="bottom start",
+                        close_on_content_click=False,
+                    ):
+                        with v3.Template(v_slot_activator="{ props }"):
+                            v3.VBtn(
+                                "Slice",
+                                size="small",
+                                variant="text",
+                                color=(
+                                    f"{slice_axis_state_key} !== 'off' ? 'primary' : 'default'",
+                                ),
+                                prepend_icon="mdi-content-cut",
+                                append_icon="mdi-chevron-down",
+                                v_bind="props",
+                            )
+                        with v3.VCard(min_width="270", classes="pa-3"):
+                            html.Div(
+                                "Slice Plane:",
+                                classes="text-caption font-weight-bold text-medium-emphasis mb-2",
+                            )
+                            with v3.VBtnToggle(
+                                v_model=(slice_axis_state_key, "off"),
+                                mandatory=True,
+                                density="compact",
+                                color="primary",
+                                variant="outlined",
+                                classes="mb-2",
+                            ):
+                                v3.VBtn("Off", value="off", size="x-small")
+                                v3.VBtn("X", value="x", size="x-small")
+                                v3.VBtn("Y", value="y", size="x-small")
+                                v3.VBtn("Z", value="z", size="x-small")
+
+                            with html.Div(v_if=f"{slice_axis_state_key} !== 'off'"):
+                                with v3.VBtnToggle(
+                                    v_model=(slice_mode_state_key, "cutaway"),
+                                    mandatory=True,
+                                    density="compact",
+                                    color="secondary",
+                                    variant="outlined",
+                                    classes="mb-2",
+                                ):
+                                    v3.VBtn("Cutaway", value="cutaway", size="x-small")
+                                    v3.VBtn("Section", value="section", size="x-small")
+
+                                v3.VSlider(
+                                    v_model=(slice_pos_state_key, 0.5),
+                                    min=0.05,
+                                    max=0.95,
+                                    step=0.02,
+                                    label="Plane Position",
+                                    thumb_label=True,
+                                    density="compact",
+                                    hide_details=True,
+                                )
 
                 v3.VSpacer()
-                with v3.VCol(cols="auto", classes="d-flex align-center ga-1"):
-                    v3.VBtn(
-                        "Reset Camera",
-                        v_if=has_scene_key,
-                        size="small",
-                        variant="text",
-                        prepend_icon="mdi-camera-retake-outline",
-                        click=view.reset_camera,
-                    )
-                    if is_extruded_key is not None:
-                        v3.VBtn(
-                            "2D View",
-                            v_if=is_extruded_key,
-                            size="small",
-                            variant="tonal",
-                            prepend_icon="mdi-vector-square",
-                            click="dimension_mode = '2D'",
-                        )
-                    if on_render_refresh is not None:
-                        v3.VBtn(
-                            icon="mdi-refresh",
-                            size="small",
-                            variant="text",
-                            click=on_render_refresh,
-                            title="Re-render 3D scene",
-                        )
-                    v3.VBtn(
-                        icon=(
-                            f"{fullscreen_state_key} ? 'mdi-fullscreen-exit' : 'mdi-fullscreen'",
-                        ),
-                        size="small",
-                        variant="text",
-                        click=f"{fullscreen_state_key} = !{fullscreen_state_key}",
-                        title="Toggle Fullscreen",
+                actions_col = v3.VCol(
+                    cols="auto", classes="d-flex align-center ga-1"
+                )
+
+        v3.VDivider()
+
+        # Interactive 3D PyVista canvas expanding dynamically to bottom
+        with v3.VCardText(
+            classes="pa-0 sf-viewport-canvas",
+            style=(
+                f"{fullscreen_state_key} "
+                "? 'flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; position: relative;' "
+                ": 'flex: 1 1 auto; min-height: 480px; display: flex; flex-direction: column; position: relative;'",
+            ),
+        ):
+            with html.Div(
+                style="flex: 1 1 auto; position: relative; width: 100%; min-height: 480px;"
+            ):
+                with html.Div(style="position: absolute; inset: 0;"):
+                    view = plotter_ui(
+                        plotter,
+                        mode="trame",
+                        default_server_rendering=False,
+                        add_menu=True,
+                        collapse_menu=True,
                     )
 
-            # Row 2: Opacity, Background & Optional 2D Extrusion Thickness
-            with v3.VRow(align="center", dense=True, classes="mt-2 pt-2 border-t"):
-                with v3.VCol(cols="12", sm="4"):
-                    v3.VSlider(
-                        v_model=(opacity_state_key, 1.0),
-                        min=0.15,
-                        max=1.0,
-                        step=0.05,
-                        label="Inclusions Opacity",
-                        density="compact",
-                        hide_details=True,
-                    )
-                with v3.VCol(cols="12", sm="4"):
-                    v3.VSlider(
-                        v_model=(matrix_opacity_state_key, 1.0),
-                        min=0.05,
-                        max=1.0,
-                        step=0.05,
-                        label="Matrix Opacity",
-                        disabled=(f"!{matrix_state_key}",),
-                        density="compact",
-                        hide_details=True,
-                    )
-                with v3.VCol(cols="auto", classes="ml-1"):
-                    v3.VSelect(
-                        v_model=(bg_state_key, "#ffffff"),
-                        items=(
-                            [
-                                {"title": "Charcoal", "value": "#141820"},
-                                {"title": "Black", "value": "#000000"},
-                                {"title": "Slate", "value": "#334155"},
-                                {"title": "Light Gray", "value": "#e2e8f0"},
-                                {"title": "White", "value": "#ffffff"},
-                            ],
-                        ),
-                        item_title="title",
-                        item_value="value",
-                        label="Background",
-                        variant="outlined",
-                        density="compact",
-                        hide_details=True,
-                        style="width: 140px;",
-                    )
-                if extrude_thickness_key is not None and is_extruded_key is not None:
-                    with v3.VCol(
-                        v_if=is_extruded_key,
-                        cols="auto",
-                        classes="ml-1",
-                    ):
-                        v3.VTextField(
-                            v_model=(extrude_thickness_key, 1.0),
-                            label="Thickness (Z)",
-                            type="number",
-                            min=0.05,
-                            step=0.25,
-                            variant="outlined",
-                            density="compact",
-                            hide_details=True,
-                            style="width: 135px;",
-                        )
+                    def _sync_widgets_and_update(*args: Any, **kwargs: Any) -> Any:
+                        active_widgets = [
+                            ren.axes_widget
+                            for ren in plotter.renderers
+                            if getattr(ren, "axes_widget", None) is not None
+                        ]
+                        view._widgets = active_widgets
+                        kwargs.setdefault("widgets", active_widgets)
+                        return view.update(*args, **kwargs)
 
-            # Row 3: Planar Slicing Controls
-            with v3.VRow(align="center", dense=True, classes="mt-2 pt-2 border-t"):
-                with v3.VCol(cols="auto", classes="d-flex align-center ga-2"):
-                    html.Span(
-                        "Slice Plane:",
-                        classes="text-caption font-weight-bold text-medium-emphasis",
-                    )
-                    with v3.VBtnToggle(
-                        v_model=(slice_axis_state_key, "off"),
-                        mandatory=True,
-                        density="compact",
-                        color="primary",
-                        variant="outlined",
-                    ):
-                        v3.VBtn("Off", value="off", size="x-small")
-                        v3.VBtn("X", value="x", size="x-small")
-                        v3.VBtn("Y", value="y", size="x-small")
-                        v3.VBtn("Z", value="z", size="x-small")
+                    view_hooks: dict[str, Any] = {
+                        "update": _sync_widgets_and_update,
+                        "reset_camera": view.reset_camera,
+                        "get_widgets": view.get_widgets,
+                    }
 
-                with v3.VCol(
-                    v_if=f"{slice_axis_state_key} !== 'off'",
-                    cols="auto",
-                    classes="ml-2",
-                ):
-                    with v3.VBtnToggle(
-                        v_model=(slice_mode_state_key, "cutaway"),
-                        mandatory=True,
-                        density="compact",
-                        color="secondary",
-                        variant="outlined",
-                    ):
-                        v3.VBtn("Cutaway", value="cutaway", size="x-small")
-                        v3.VBtn("Section", value="section", size="x-small")
-
-                with v3.VCol(
-                    v_if=f"{slice_axis_state_key} !== 'off'",
-                    cols="12",
-                    sm="5",
-                    classes="ml-2",
-                ):
-                    v3.VSlider(
-                        v_model=(slice_pos_state_key, 0.5),
-                        min=0.05,
-                        max=0.95,
-                        step=0.02,
-                        label="Plane Position",
-                        thumb_label=True,
-                        density="compact",
-                        hide_details=True,
-                    )
+        with actions_col:
+            v3.VBtn(
+                icon="mdi-camera-retake-outline",
+                v_if=has_scene_key,
+                size="small",
+                variant="text",
+                click=view.reset_camera,
+                title="Reset Camera",
+            )
+            if is_extruded_key is not None:
+                v3.VBtn(
+                    "2D",
+                    v_if=is_extruded_key,
+                    size="small",
+                    variant="text",
+                    prepend_icon="mdi-vector-square",
+                    click="dimension_mode = '2D'",
+                    title="Switch to 2D View",
+                )
+            if on_render_refresh is not None:
+                v3.VBtn(
+                    icon="mdi-refresh",
+                    size="small",
+                    variant="text",
+                    click=on_render_refresh,
+                    title="Re-render 3D scene",
+                )
+            v3.VBtn(
+                icon=(
+                    f"{fullscreen_state_key} ? 'mdi-fullscreen-exit' : 'mdi-fullscreen'",
+                ),
+                size="small",
+                variant="text",
+                click=f"{fullscreen_state_key} = !{fullscreen_state_key}",
+                title="Toggle Fullscreen",
+            )
 
     return view_hooks
 

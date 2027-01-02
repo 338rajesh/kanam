@@ -67,9 +67,11 @@ from .config_form import (
     COLOR_MODE_OPTIONS,
     DISTRIBUTION_OPTIONS,
     DOF_MODE_OPTIONS,
+    DOMAIN_SHAPE_OPTIONS,
     EXPORT_FORMAT_OPTIONS,
     INIT_METHOD_OPTIONS,
     LOG_LEVEL_OPTIONS,
+    PARAM_TYPE_OPTIONS,
     build_shape_select_options,
     discover_shape_param_specs,
     form_to_yaml_text,
@@ -107,11 +109,6 @@ def _unwrap_client_file(value: Any) -> ClientFile | None:
         return None
     cf = ClientFile(item)
     return None if cf.is_empty else cf
-
-
-def _default_stat_fig_modes() -> dict[str, str]:
-    """Return per-figure initial visibility modes (all minimised by default)."""
-    return {k: "minimised" for k in STAT_PLOT_KEYS}
 
 
 def _default_stat_fig_options() -> dict[str, dict[str, Any]]:
@@ -177,6 +174,7 @@ class KanamApp(TrameApp):
             {
                 # Navigation & global
                 "active_page": "home",
+                "ui_theme": "dark",
                 "dimension_mode": "2D",
                 "docs_url": DOCS_URL,
                 "repo_url": REPO_URL,
@@ -189,6 +187,8 @@ class KanamApp(TrameApp):
                 ],
                 "studio_config_mode": "form",
                 "studio_config_tab": "shapes",
+                "studio_show_custom_shapes": False,
+                "studio_show_upload": False,
                 "cfg_form": default_form,
                 "cfg_total_vf": round(
                     sum(
@@ -201,7 +201,9 @@ class KanamApp(TrameApp):
                 "cfg_shape_options": build_shape_select_options(
                     3 if default_is_3d else 2
                 ),
+                "cfg_domain_shapes": list(DOMAIN_SHAPE_OPTIONS),
                 "cfg_dist_options": list(DISTRIBUTION_OPTIONS),
+                "cfg_param_type_options": list(PARAM_TYPE_OPTIONS),
                 "cfg_log_levels": list(LOG_LEVEL_OPTIONS),
                 "cfg_init_methods": list(INIT_METHOD_OPTIONS),
                 "cfg_color_modes": list(COLOR_MODE_OPTIONS),
@@ -259,10 +261,12 @@ class KanamApp(TrameApp):
                 "studio_stats_summary": {},
                 "studio_stats_plots": {},
                 "studio_stats_per_cell": [],
-                "studio_stats_fig_mode": _default_stat_fig_modes(),
                 "studio_stats_fig_opts": _default_stat_fig_options(),
+                "studio_stats_active_fig": "voronoi",
+                "studio_stats_popout": False,
                 # Cell Inspector
                 "inspector_sidebar_collapsed": False,
+                "inspector_show_custom_shapes": False,
                 "inspector_fullscreen": False,
                 "inspector_subtab": "viewport",
                 "inspector_cell_upload": None,
@@ -302,12 +306,14 @@ class KanamApp(TrameApp):
                 "inspector_stats_summary": {},
                 "inspector_stats_plots": {},
                 "inspector_stats_per_cell": [],
-                "inspector_stats_fig_mode": _default_stat_fig_modes(),
                 "inspector_stats_fig_opts": _default_stat_fig_options(),
+                "inspector_stats_active_fig": "voronoi",
+                "inspector_stats_popout": False,
                 "has_inspector_cell": False,
                 "inspector_is_3d": False,
                 # Batch Export & Batch Statistics tab
                 "export_subtab": "export",
+                "export_options_tab": "source",
                 "batch_cell_count": 0,
                 "batch_stats_scope": "combined",
                 "batch_stats_boundary": "auto",
@@ -319,8 +325,9 @@ class KanamApp(TrameApp):
                 "batch_stats_summary": {},
                 "batch_stats_plots": {},
                 "batch_stats_per_cell": [],
-                "batch_stats_fig_mode": _default_stat_fig_modes(),
                 "batch_stats_fig_opts": _default_stat_fig_options(),
+                "batch_stats_active_fig": "voronoi",
+                "batch_stats_popout": False,
                 "batch_stats_report_dir": "",
                 "batch_stats_report_msg": "",
                 "has_batch_stats": False,
@@ -603,6 +610,32 @@ class KanamApp(TrameApp):
         if not (0 <= idx < len(shapes)):
             return
         shapes[idx]["volume_fraction"] = round(f_val, 4)
+        self._commit_form_to_yaml(new_form)
+
+    def update_shape_param_type(
+        self, phase_idx: int, param_idx: int, selection: str
+    ) -> None:
+        """Set a parameter to ``'Constant'`` or a ``scipy.stats`` distribution name."""
+        sel = str(selection or "").strip()
+        if not sel or sel.startswith("__hdr_"):
+            return
+        if sel.lower() == "constant":
+            self.update_shape_param_mode(phase_idx, param_idx, "constant")
+            return
+        new_form = copy.deepcopy(self.state.cfg_form or {})
+        shapes = new_form.get("shapes") or []
+        s_idx, p_idx = int(phase_idx), int(param_idx)
+        if not (0 <= s_idx < len(shapes)):
+            return
+        params = shapes[s_idx].get("params") or []
+        if not (0 <= p_idx < len(params)):
+            return
+        p = params[p_idx]
+        if p.get("mode") != "distribution":
+            p["mode"] = "distribution"
+            p["loc"] = float(p.get("value", p.get("loc", 1.0)))
+            p["scale"] = max(0.0, float(p.get("scale", 0.0)))
+        p["dist"] = sel
         self._commit_form_to_yaml(new_form)
 
     def update_shape_param_mode(
@@ -1331,25 +1364,11 @@ class KanamApp(TrameApp):
         cached_c = self._inspector_cell_stats_cache.get(key)
         return (cached_c[0], cells[pos]) if cached_c is not None else (None, None)
 
-    def toggle_stats_figure(
-        self, prefix: str, plot_key: str, action: str = "maximise"
-    ) -> None:
-        """
-        Toggle an individual statistical figure between ``'minimised'`` and ``'maximised'`` in place.
-        """
-        mode_key = f"{prefix}_stats_fig_mode"
-        modes = dict(self.state[mode_key] or _default_stat_fig_modes())
-        cur = modes.get(plot_key, "minimised")
-        if action == "minimise":
-            modes[plot_key] = "minimised"
-        else:
-            modes[plot_key] = "minimised" if cur == "maximised" else "maximised"
-        self.state[mode_key] = modes
-
-    def set_all_stats_figures_mode(self, prefix: str, mode: str) -> None:
-        """Set every statistical figure card in ``prefix`` to ``'minimised'`` or ``'maximised'``."""
-        eff = "maximised" if mode in ("maximised", "normal") else "minimised"
-        self.state[f"{prefix}_stats_fig_mode"] = {k: eff for k in STAT_PLOT_KEYS}
+    def select_stats_figure(self, prefix: str, plot_key: str) -> None:
+        """Select the active statistical plot from the dropdown."""
+        if not plot_key:
+            return
+        self.state[f"{prefix}_stats_active_fig"] = plot_key
 
     def update_stats_figure_option(
         self, prefix: str, plot_key: str, opt_name: str, opt_value: Any
@@ -1366,13 +1385,6 @@ class KanamApp(TrameApp):
         fig_opts[opt_name] = int(opt_value) if opt_name == "dpi" else bool(opt_value)
         all_opts[plot_key] = fig_opts
         self.state[opts_key] = all_opts
-
-        # Auto-maximise from minimised if the user adjusts a figure's options
-        mode_key = f"{prefix}_stats_fig_mode"
-        modes = dict(self.state[mode_key] or _default_stat_fig_modes())
-        if modes.get(plot_key, "minimised") == "minimised":
-            modes[plot_key] = "maximised"
-            self.state[mode_key] = modes
 
         stats_obj, cell = self._get_stats_object_and_cell(prefix)
         if stats_obj is None:
@@ -2235,30 +2247,39 @@ class KanamApp(TrameApp):
         v3.VBtn(label, **kwargs)
 
     def _build_ui(self) -> SinglePageLayout:
-        with SinglePageLayout(self.server) as layout:
-            layout.title.set_text("Kanam")
+        with SinglePageLayout(self.server, theme=("ui_theme", "dark")) as layout:
+            if layout.icon in layout.toolbar.children:
+                layout.toolbar.children.remove(layout.icon)
+            layout.title.clear()
+            layout.title.classes = "ml-4 mr-4"
+            layout.title.style = "flex: 0 0 auto;"
+            with layout.title:
+                html.Span(
+                    "Kanam",
+                    style="cursor: pointer;",
+                    title="Go to Home",
+                    click="active_page = 'home'",
+                )
 
             with layout.toolbar:
                 with v3.VTabs(
-                    v_model=("active_page", "home"),
+                    model_value=("active_page === 'home' ? null : active_page",),
+                    update_modelValue="active_page = ($event || active_page)",
+                    mandatory=False,
                     color="primary",
-                    classes="ml-4",
                 ):
                     v3.VTab(
-                        "Home", value="home", prepend_icon="mdi-home-outline"
-                    )
-                    v3.VTab(
-                        "Generate Studio",
+                        "Generator",
                         value="studio",
                         prepend_icon="mdi-shape-plus-outline",
                     )
                     v3.VTab(
-                        "Cell Inspector",
+                        "Inspector",
                         value="inspector",
                         prepend_icon="mdi-eye-outline",
                     )
                     v3.VTab(
-                        "Batch Export",
+                        "Exporter",
                         value="export",
                         prepend_icon="mdi-export-variant",
                     )
@@ -2271,10 +2292,19 @@ class KanamApp(TrameApp):
                     density="compact",
                     variant="outlined",
                     color="primary",
-                    classes="mr-3",
+                    classes="mr-2",
                 ):
                     v3.VBtn("2D", value="2D", size="small")
                     v3.VBtn("3D (PyVista)", value="3D", size="small")
+
+                v3.VBtn(
+                    icon=("ui_theme === 'dark' ? 'mdi-weather-sunny' : 'mdi-weather-night'",),
+                    size="small",
+                    variant="text",
+                    classes="mr-1",
+                    title=("ui_theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'",),
+                    click="ui_theme = (ui_theme === 'dark' ? 'light' : 'dark')",
+                )
 
                 self._external_link_btn(
                     "Docs",
@@ -2292,6 +2322,176 @@ class KanamApp(TrameApp):
             with layout.content:
                 client.Style(
                     """
+                    .v-theme--light .v-main {
+                      background-color: #fafafa !important;
+                    }
+                    .v-theme--dark .v-main {
+                      background-color: #0b1120 !important;
+                    }
+                    .v-theme--light .v-app-bar {
+                      background-color: #ffffff !important;
+                      border-bottom: 1px solid #e5e7eb !important;
+                      box-shadow: none !important;
+                    }
+                    .v-theme--dark .v-app-bar {
+                      background-color: #111827 !important;
+                      border-bottom: 1px solid #1f2937 !important;
+                      box-shadow: none !important;
+                    }
+                    .v-theme--light .kanam-surface,
+                    .v-theme--light .kanam-preset-card {
+                      background-color: #ffffff !important;
+                      border: 1px solid #e5e7eb !important;
+                      border-radius: 10px !important;
+                      box-shadow: none !important;
+                    }
+                    .v-theme--dark .kanam-surface,
+                    .v-theme--dark .kanam-preset-card {
+                      background-color: #111827 !important;
+                      border: 1px solid #1f2937 !important;
+                      border-radius: 10px !important;
+                      box-shadow: none !important;
+                    }
+                    .kanam-preset-card {
+                      transition: border-color 0.15s ease, transform 0.15s ease;
+                    }
+                    .v-theme--light .kanam-preset-card:hover {
+                      border-color: #cbd5e1 !important;
+                    }
+                    .v-theme--dark .kanam-preset-card:hover {
+                      border-color: #334155 !important;
+                    }
+                    .v-theme--light .kanam-section-sep {
+                      border-top: 1px solid #f1f5f9 !important;
+                    }
+                    .v-theme--dark .kanam-section-sep {
+                      border-top: 1px solid #1f2937 !important;
+                    }
+                    .v-theme--light .kanam-phase-box {
+                      background-color: #fafafa !important;
+                      border-color: #e5e7eb !important;
+                    }
+                    .v-theme--dark .kanam-phase-box {
+                      background-color: #1e293b !important;
+                      border-color: #334155 !important;
+                    }
+                    .v-theme--light .kanam-code-block {
+                      background-color: #f1f5f9 !important;
+                      color: #0f172a !important;
+                    }
+                    .v-theme--dark .kanam-code-block {
+                      background-color: #1e293b !important;
+                      color: #e2e8f0 !important;
+                    }
+                    .v-theme--light .sf-viewport-canvas {
+                      background-color: #ffffff;
+                    }
+                    .v-theme--dark .sf-viewport-canvas {
+                      background-color: #0f172a;
+                    }
+                    .kanam-split-layout {
+                      display: flex;
+                      align-items: stretch;
+                      gap: 0;
+                      width: 100%;
+                    }
+                    .kanam-split-left {
+                      flex: 0 0 42%;
+                      max-width: 540px;
+                      min-width: 340px;
+                    }
+                    .kanam-split-left-inspector {
+                      flex: 0 0 34%;
+                      max-width: 440px;
+                      min-width: 300px;
+                    }
+                    .kanam-split-right {
+                      flex: 1 1 0%;
+                      min-width: 0;
+                      display: flex;
+                      flex-direction: column;
+                      min-height: calc(100vh - 136px);
+                    }
+                    .kanam-viewport-host {
+                      flex: 1 1 auto;
+                      display: flex;
+                      flex-direction: column;
+                      min-height: 0;
+                    }
+                    .kanam-split-divider {
+                      position: relative;
+                      flex: 0 0 24px;
+                      display: flex;
+                      align-items: flex-start;
+                      justify-content: center;
+                    }
+                    .kanam-split-divider::before {
+                      content: "";
+                      position: absolute;
+                      top: 0;
+                      bottom: 0;
+                      left: 50%;
+                      width: 1px;
+                      transition: background-color 0.15s ease;
+                    }
+                    .v-theme--light .kanam-split-divider::before {
+                      background-color: #e5e7eb;
+                    }
+                    .v-theme--dark .kanam-split-divider::before {
+                      background-color: #334155;
+                    }
+                    .v-theme--light .kanam-split-divider:hover::before {
+                      background-color: #94a3b8;
+                    }
+                    .v-theme--dark .kanam-split-divider:hover::before {
+                      background-color: #64748b;
+                    }
+                    .kanam-split-toggle-btn {
+                      position: sticky !important;
+                      top: 46vh;
+                      z-index: 2;
+                      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+                    }
+                    .v-theme--light .kanam-split-toggle-btn {
+                      background-color: #ffffff !important;
+                      border-color: #e5e7eb !important;
+                    }
+                    .v-theme--dark .kanam-split-toggle-btn {
+                      background-color: #1e293b !important;
+                      border-color: #334155 !important;
+                    }
+                    @media (max-width: 959px) {
+                      .kanam-split-layout {
+                        flex-direction: column;
+                      }
+                      .kanam-split-left,
+                      .kanam-split-left-inspector {
+                        flex: 1 1 auto;
+                        max-width: 100%;
+                        min-width: 0;
+                      }
+                      .kanam-split-right {
+                        min-height: 0;
+                      }
+                      .kanam-split-divider {
+                        flex: 0 0 auto;
+                        width: 100%;
+                        height: 28px;
+                        align-items: center;
+                      }
+                      .kanam-split-divider::before {
+                        top: 50%;
+                        bottom: auto;
+                        left: 0;
+                        right: 0;
+                        width: 100%;
+                        height: 1px;
+                      }
+                      .kanam-split-toggle-btn {
+                        position: relative !important;
+                        top: auto;
+                      }
+                    }
                     .sf-viewport-maximized {
                       position: fixed !important;
                       top: 0 !important;
@@ -2303,10 +2503,15 @@ class KanamApp(TrameApp):
                       z-index: 3000 !important;
                       margin: 0 !important;
                       border-radius: 0 !important;
-                      background-color: #ffffff !important;
                       display: flex !important;
                       flex-direction: column !important;
                       overflow-y: auto !important;
+                    }
+                    .v-theme--light .sf-viewport-maximized {
+                      background-color: #ffffff !important;
+                    }
+                    .v-theme--dark .sf-viewport-maximized {
+                      background-color: #0f172a !important;
                     }
                     """
                 )
@@ -2321,218 +2526,125 @@ class KanamApp(TrameApp):
     def _build_home_page(self) -> None:
         with v3.VContainer(
             v_show="active_page === 'home'",
-            style="max-width: 1180px;",
+            style="max-width: 1040px;",
             classes="pa-0",
         ):
-            # Hero header
-            with v3.VCard(
-                variant="tonal", color="primary", classes="mb-6 pa-2"
+            # Minimalist centered hero
+            with html.Div(
+                classes="text-center py-8 py-md-10 mb-6",
+                style="max-width: 680px; margin: 0 auto;",
             ):
-                with v3.VCardText():
-                    html.Div(
-                        "Kanam Studio",
-                        classes="text-h4 font-weight-bold mb-2",
+                html.Div(
+                    "Kanam",
+                    classes="text-h3 font-weight-light mb-2",
+                    style="letter-spacing: -0.02em;",
+                )
+                html.Div(
+                    "2D and 3D Representative Volume Element generation, visualisation, and export.",
+                    classes="text-body-1 text-medium-emphasis mb-6",
+                )
+                with html.Div(classes="d-flex flex-wrap justify-center ga-3"):
+                    v3.VBtn(
+                        "Open Generator",
+                        color="primary",
+                        variant="flat",
+                        rounded="pill",
+                        size="large",
+                        prepend_icon="mdi-play",
+                        click="active_page = 'studio'",
                     )
-                    html.Div(
-                        "Interactive Representative Volume Element (RVE) and periodic unit-cell "
-                        "generation powered by Sobol/LHS spatial initialisation, NM-SPG overlap "
-                        "relaxation, and extensible geometric shape plugins.",
-                        classes="text-body-1 mb-4",
+                    v3.VBtn(
+                        "Inspect Saved Cell",
+                        variant="outlined",
+                        rounded="pill",
+                        size="large",
+                        prepend_icon="mdi-eye-outline",
+                        click="active_page = 'inspector'",
                     )
-                    with v3.VRow(dense=True, align="center"):
-                        with v3.VCol(cols="auto"):
-                            v3.VBtn(
-                                "Open Generate Studio",
-                                color="primary",
-                                variant="flat",
-                                prepend_icon="mdi-play",
-                                click="active_page = 'studio'",
-                            )
-                        with v3.VCol(cols="auto"):
-                            v3.VBtn(
-                                "Inspect Saved Cell",
-                                variant="outlined",
-                                prepend_icon="mdi-file-upload-outline",
-                                click="active_page = 'inspector'",
-                            )
-                        with v3.VCol(cols="auto"):
-                            self._external_link_btn(
-                                "Read Documentation",
-                                href=("docs_url",),
-                                prepend_icon="mdi-open-in-new",
-                            )
+                    self._external_link_btn(
+                        "Read Documentation",
+                        href=("docs_url",),
+                        prepend_icon="mdi-open-in-new",
+                    )
 
-            # Core workflow feature cards
-            html.Div(
-                "Core Capabilities", classes="text-h6 font-weight-medium mb-3"
-            )
-            with v3.VRow(classes="mb-6"):
+            # Quiet borderless workflow strip
+            with v3.VRow(classes="pt-4 kanam-section-sep"):
                 features = [
                     (
                         "mdi-scatter-plot",
-                        "1. RVE / Cell Generation",
-                        "Load or write 2D/3D YAML configs with scipy.stats distributions, "
-                        "custom Python shapes (@register_shape), periodicity, and 5-DOF/6-DOF NM-SPG relaxation.",
+                        "Generation",
+                        "2D/3D configs with scipy.stats distributions, custom @register_shape plugins, periodicity, and NM-SPG relaxation.",
                         "studio",
-                        "Open Studio",
+                        "Open Generator",
                     ),
                     (
                         "mdi-grid",
-                        "2. RVE / Cell Visualisation",
-                        "Inspect initial vs. optimised 2D/3D packings, 2x2 / 2x2x2 periodic tiling, "
-                        "contact-circle overlays, convergence charts, and 2D-to-3D extrusion in PyVista.",
+                        "Visualisation",
+                        "Initial vs. final packings, 2x2 / 2x2x2 periodic tiling, contact circles, convergence curves, and 2D-to-3D extrusion.",
                         "inspector",
                         "Open Inspector",
                     ),
                     (
                         "mdi-export",
-                        "3. RVE / Cell Export",
-                        "Download reproducible YAML configs, PNG/PDF plots, JSON/YAML/NPZ cell "
-                        "geometry, 3D VTK/VTU/STL meshes, or complete multi-cell ZIP archives.",
-                        "studio",
-                        "Try Exports",
+                        "Export",
+                        "Reproducible YAML configs, PNG/PDF plots, JSON/YAML/NPZ geometry, 3D VTK/VTU/STL meshes, and multi-cell ZIPs.",
+                        "export",
+                        "Open Exporter",
                     ),
                 ]
                 for icon, title, desc, target_page, btn_label in features:
                     with v3.VCol(cols="12", md="4"):
-                        with v3.VCard(
-                            variant="outlined",
-                            classes="fill-height d-flex flex-column",
-                        ):
-                            with v3.VCardTitle(
-                                classes="d-flex align-center ga-2"
-                            ):
-                                v3.VIcon(icon, color="primary")
+                        with html.Div(classes="pa-2"):
+                            with html.Div(classes="d-flex align-center ga-2 mb-1"):
+                                v3.VIcon(icon, size="small", color="primary")
                                 html.Span(
                                     title,
-                                    classes="text-subtitle-1 font-weight-bold",
+                                    classes="text-subtitle-2 font-weight-bold",
                                 )
-                            with v3.VCardText(
-                                classes="text-body-2 flex-grow-1"
-                            ):
-                                html.Div(desc)
-                            with v3.VCardActions():
-                                v3.VBtn(
-                                    btn_label,
-                                    variant="text",
-                                    color="primary",
-                                    click=f"active_page = '{target_page}'",
-                                )
-
-            # Quick-start presets
-            html.Div(
-                "Quick-Start Presets",
-                classes="text-h6 font-weight-medium mb-3",
-            )
-            with v3.VRow(classes="mb-6"):
-                for preset in PRESETS.values():
-                    with v3.VCol(cols="12", sm="6", lg="3"):
-                        with v3.VCard(
-                            variant="outlined",
-                            classes="fill-height d-flex flex-column",
-                        ):
-                            with v3.VCardTitle(
-                                classes="d-flex align-center justify-space-between"
-                            ):
-                                html.Span(
-                                    preset.title,
-                                    classes="text-subtitle-1 font-weight-bold",
-                                )
-                                v3.VChip(
-                                    preset.badge,
-                                    size="x-small",
-                                    color="secondary",
-                                    variant="tonal",
-                                )
-                            with v3.VCardText(
-                                classes="text-body-2 flex-grow-1"
-                            ):
-                                html.Div(preset.subtitle)
-                            with v3.VCardActions():
-                                v3.VBtn(
-                                    "Load Preset in Studio",
-                                    color="primary",
-                                    variant="tonal",
-                                    size="small",
-                                    prepend_icon="mdi-rocket-launch-outline",
-                                    click=(
-                                        self.load_preset,
-                                        f"['{preset.id}']",
-                                        {"go_to_studio": True},
-                                    ),
-                                )
-
-            # Registered shape inventory & links
-            with v3.VCard(variant="outlined"):
-                with v3.VCardText(
-                    classes="d-flex flex-wrap align-center ga-2"
-                ):
-                    html.Span(
-                        "2D Shapes:",
-                        classes="text-subtitle-2 font-weight-bold mr-1",
-                    )
-                    v3.VChip(
-                        "{{ shape_name }}",
-                        v_for="shape_name in available_shapes",
-                        key=("shape_name",),
-                        size="small",
-                        variant="outlined",
-                        color="primary",
-                    )
-                    v3.VDivider(vertical=True, classes="mx-2")
-                    html.Span(
-                        "3D Shapes:",
-                        classes="text-subtitle-2 font-weight-bold mr-1",
-                    )
-                    v3.VChip(
-                        "{{ shape_name }}",
-                        v_for="shape_name in available_shapes_3d",
-                        key=("shape_name",),
-                        size="small",
-                        variant="outlined",
-                        color="secondary",
-                    )
+                            html.Div(
+                                desc,
+                                classes="text-caption text-medium-emphasis mb-2",
+                            )
+                            v3.VBtn(
+                                btn_label,
+                                variant="text",
+                                size="x-small",
+                                color="primary",
+                                classes="px-0",
+                                click=f"active_page = '{target_page}'",
+                            )
 
     def _build_studio_page(self) -> None:
         with v3.VContainer(
             v_show="active_page === 'studio'", fluid=True, classes="pa-0"
         ):
-            with v3.VRow():
+            with html.Div(classes="kanam-split-layout"):
                 # ---------------- LEFT COLUMN: Widget / YAML Config & Solver Controls ----------------
-                with v3.VCol(v_show="!studio_sidebar_collapsed", cols="12", lg="5"):
+                with html.Div(
+                    v_show="!studio_sidebar_collapsed",
+                    classes="kanam-split-left",
+                ):
                     build_studio_config_panel(self)
 
-                # ---------------- RIGHT COLUMN: Multi-Cell Viewer & Export ----------------
-                with v3.VCol(cols="12", lg=("studio_sidebar_collapsed ? 12 : 7",)):
-                    # Multi-cell selector bar
-                    with v3.VCard(
-                        v_if="cell_items.length > 0",
+                # ---------------- VERTICAL SEPARATOR WITH < / > TOGGLE ----------------
+                with html.Div(classes="kanam-split-divider"):
+                    v3.VBtn(
+                        icon=(
+                            "studio_sidebar_collapsed ? 'mdi-chevron-right' : 'mdi-chevron-left'",
+                        ),
+                        size="x-small",
                         variant="outlined",
-                        classes="mb-3",
-                    ):
-                        with v3.VCardText(
-                            classes="py-2 px-3 d-flex flex-wrap align-center ga-2"
-                        ):
-                            html.Span(
-                                "Cells:",
-                                classes="text-caption font-weight-bold text-medium-emphasis mr-1",
-                            )
-                            with v3.VChipGroup(
-                                v_model=("selected_cell_idx", 0),
-                                mandatory=True,
-                                selected_class="text-primary",
-                            ):
-                                v3.VChip(
-                                    "{{ item.label }}",
-                                    v_for="item in cell_items",
-                                    key=("item.index",),
-                                    value=("item.index",),
-                                    size="small",
-                                    variant="outlined",
-                                    filter=True,
-                                )
+                        color="secondary",
+                        classes="kanam-split-toggle-btn",
+                        title=(
+                            "studio_sidebar_collapsed ? 'Show configuration' : 'Hide configuration'",
+                        ),
+                        click="studio_sidebar_collapsed = !studio_sidebar_collapsed",
+                    )
 
-                    # Viewer tabs & panel minimize toggle
+                # ---------------- RIGHT COLUMN: Multi-Cell Viewer & Export ----------------
+                with html.Div(classes="kanam-split-right"):
+                    # Viewer tabs + compact cell dropdown + top-right export controls
                     with html.Div(classes="d-flex flex-wrap align-center justify-space-between ga-2 mb-2"):
                         with v3.VTabs(
                             v_model=("studio_subtab", "viewport"),
@@ -2550,19 +2662,35 @@ class KanamApp(TrameApp):
                                 value="convergence",
                                 disabled=("!has_records",),
                             )
-                        v3.VBtn(
-                            "{{ studio_sidebar_collapsed ? 'Show Config' : 'Hide Config' }}",
-                            size="small",
-                            variant="tonal",
-                            color="secondary",
-                            prepend_icon=(
-                                "studio_sidebar_collapsed ? 'mdi-dock-left' : 'mdi-arrow-collapse-left'",
-                            ),
-                            click="studio_sidebar_collapsed = !studio_sidebar_collapsed",
-                        )
+                        with html.Div(classes="d-flex flex-wrap align-center ga-2"):
+                            v3.VSelect(
+                                v_if="cell_items.length > 0",
+                                v_model=("selected_cell_idx", 0),
+                                items=("cell_items", []),
+                                item_title="label",
+                                item_value="index",
+                                density="compact",
+                                variant="outlined",
+                                hide_details=True,
+                                style="min-width: 165px; max-width: 210px;",
+                            )
+                            self._build_export_bar(
+                                disabled_expr="!has_studio_result",
+                                trigger_name="export_studio_cell",
+                                filename_prefix_js="'cell_' + selected_cell_idx",
+                                pass_index=True,
+                                is_3d_expr="dimension_mode === '3D'",
+                                show_zip=True,
+                            )
 
-                    with html.Div(v_show="studio_subtab === 'viewport'"):
-                        with html.Div(v_show="dimension_mode === '2D'"):
+                    with html.Div(
+                        v_show="studio_subtab === 'viewport'",
+                        classes="kanam-viewport-host",
+                    ):
+                        with html.Div(
+                            v_show="dimension_mode === '2D'",
+                            classes="kanam-viewport-host",
+                        ):
                             build_2d_viewport(
                                 image_state_key="studio_image_url",
                                 mode_state_key="studio_view_mode",
@@ -2572,7 +2700,10 @@ class KanamApp(TrameApp):
                                 fullscreen_state_key="studio_fullscreen",
                                 on_render_refresh=self.refresh_studio_view,
                             )
-                        with html.Div(v_show="dimension_mode === '3D'"):
+                        with html.Div(
+                            v_show="dimension_mode === '3D'",
+                            classes="kanam-viewport-host",
+                        ):
                             self._studio_3d_view = build_3d_viewport(
                                 plotter=self._studio_plotter,
                                 mode_state_key="studio_view_mode",
@@ -2595,10 +2726,10 @@ class KanamApp(TrameApp):
                             )
 
                     with html.Div(v_show="studio_subtab === 'convergence'"):
-                        with v3.VCard(variant="outlined", classes="mb-3"):
+                        with v3.VCard(variant="outlined", classes="mb-3 kanam-surface"):
                             with v3.VCardText(
-                                classes="d-flex align-center justify-center pa-4",
-                                style="min-height: 440px; background-color: #f8fafc;",
+                                classes="d-flex align-center justify-center pa-4 sf-viewport-canvas",
+                                style="min-height: 440px;",
                             ):
                                 html.Img(
                                     v_if="convergence_image_url",
@@ -2615,39 +2746,22 @@ class KanamApp(TrameApp):
                             select_cell_cb=self.select_studio_cell_from_stats,
                         )
 
-                    self._build_export_bar(
-                        title="Export Selected Cell:",
-                        disabled_expr="!has_studio_result",
-                        trigger_name="export_studio_cell",
-                        filename_prefix_js="'cell_' + selected_cell_idx",
-                        pass_index=True,
-                        is_3d_expr="dimension_mode === '3D'",
-                        show_zip=True,
-                    )
-
     def _build_inspector_page(self) -> None:
         with v3.VContainer(
             v_show="active_page === 'inspector'", fluid=True, classes="pa-0"
         ):
-            with v3.VRow():
-                with v3.VCol(v_show="!inspector_sidebar_collapsed", cols="12", lg="4"):
-                    with v3.VCard(variant="outlined", classes="mb-3"):
+            with html.Div(classes="kanam-split-layout"):
+                with html.Div(
+                    v_show="!inspector_sidebar_collapsed",
+                    classes="kanam-split-left-inspector",
+                ):
+                    with v3.VCard(variant="outlined", classes="mb-3 kanam-surface"):
                         v3.VCardTitle(
                             "Load Saved Cell",
-                            classes="text-subtitle-1 font-weight-bold",
+                            classes="text-subtitle-1 font-weight-medium py-3 px-4",
                         )
-                        with v3.VCardText():
-                            v3.VFileInput(
-                                v_model=("inspector_custom_upload", None),
-                                label="Optional: Custom Shapes (.py)",
-                                accept=".py",
-                                variant="outlined",
-                                density="compact",
-                                prepend_icon="",
-                                prepend_inner_icon="mdi-code-braces",
-                                classes="mb-3",
-                                hide_details=True,
-                            )
+                        v3.VDivider()
+                        with v3.VCardText(classes="pa-4"):
                             v3.VFileInput(
                                 v_model=("inspector_cell_upload", None),
                                 label="Upload Cell (.json, .jsonl, .yaml, .pkl)",
@@ -2670,7 +2784,7 @@ class KanamApp(TrameApp):
                                 hide_details=True,
                                 keyup_enter=self.load_inspector_from_path,
                             )
-                            with html.Div(classes="d-flex ga-2"):
+                            with html.Div(classes="d-flex ga-2 mb-2"):
                                 v3.VBtn(
                                     "Browse...",
                                     size="small",
@@ -2682,12 +2796,35 @@ class KanamApp(TrameApp):
                                 v3.VBtn(
                                     "Load File",
                                     size="small",
-                                    variant="tonal",
-                                    color="secondary",
+                                    variant="text",
+                                    color="primary",
                                     prepend_icon="mdi-upload",
                                     disabled=("!inspector_file_path",),
                                     click=self.load_inspector_from_path,
                                 )
+
+                            # Quiet optional custom shape uploader toggle
+                            with html.Div(classes="mt-2 pt-2 kanam-section-sep"):
+                                v3.VBtn(
+                                    "{{ inspector_show_custom_shapes ? 'Hide Custom Shapes (.py)' : '+ Custom Shapes (.py)' }}",
+                                    size="small",
+                                    variant="text",
+                                    color="secondary",
+                                    prepend_icon="mdi-code-braces",
+                                    click="inspector_show_custom_shapes = !inspector_show_custom_shapes",
+                                )
+                                with html.Div(v_show="inspector_show_custom_shapes", classes="mt-2"):
+                                    v3.VFileInput(
+                                        v_model=("inspector_custom_upload", None),
+                                        label="Optional: Custom Shapes (.py)",
+                                        accept=".py",
+                                        variant="outlined",
+                                        density="compact",
+                                        prepend_icon="",
+                                        prepend_inner_icon="mdi-code-braces",
+                                        hide_details=True,
+                                    )
+
                             v3.VAlert(
                                 v_if="inspector_filename",
                                 type="info",
@@ -2695,18 +2832,6 @@ class KanamApp(TrameApp):
                                 density="compact",
                                 text=("'Loaded: ' + inspector_filename",),
                                 classes="mt-3",
-                            )
-                            v3.VSelect(
-                                v_if="inspector_cell_items.length > 1",
-                                v_model=("inspector_selected_cell_idx", 0),
-                                items=("inspector_cell_items", []),
-                                item_title="title",
-                                item_value="value",
-                                label="Select Cell in Batch",
-                                variant="outlined",
-                                density="compact",
-                                hide_details=True,
-                                classes="mt-2",
                             )
                             v3.VAlert(
                                 v_if="inspector_error",
@@ -2717,44 +2842,27 @@ class KanamApp(TrameApp):
                                 classes="mt-2",
                             )
 
-                            v3.VDivider(classes="my-4")
-                            html.Div(
-                                "Plot Styling",
-                                classes="text-subtitle-2 font-weight-bold mb-2",
-                            )
-                            with v3.VRow(dense=True):
-                                with v3.VCol(cols="4"):
-                                    v3.VTextField(
-                                        v_model=("inspector_bg", "0"),
-                                        label="Background",
-                                        variant="outlined",
-                                        density="compact",
-                                        hide_details=True,
-                                    )
-                                with v3.VCol(cols="4"):
-                                    v3.VTextField(
-                                        v_model=("inspector_fg", "255"),
-                                        label="Foreground",
-                                        variant="outlined",
-                                        density="compact",
-                                        hide_details=True,
-                                    )
-                                with v3.VCol(cols="4"):
-                                    v3.VTextField(
-                                        v_model=("inspector_size", 512),
-                                        label="Size (px)",
-                                        type="number",
-                                        variant="outlined",
-                                        density="compact",
-                                        hide_details=True,
-                                    )
-
                     self._build_metrics_card(
                         metrics_key="inspector_metrics",
                         has_solver_key="false",
                     )
 
-                with v3.VCol(cols="12", lg=("inspector_sidebar_collapsed ? 12 : 8",)):
+                with html.Div(classes="kanam-split-divider"):
+                    v3.VBtn(
+                        icon=(
+                            "inspector_sidebar_collapsed ? 'mdi-chevron-right' : 'mdi-chevron-left'",
+                        ),
+                        size="x-small",
+                        variant="outlined",
+                        color="secondary",
+                        classes="kanam-split-toggle-btn",
+                        title=(
+                            "inspector_sidebar_collapsed ? 'Show panel' : 'Hide panel'",
+                        ),
+                        click="inspector_sidebar_collapsed = !inspector_sidebar_collapsed",
+                    )
+
+                with html.Div(classes="kanam-split-right"):
                     with html.Div(classes="d-flex flex-wrap align-center justify-space-between ga-2 mb-2"):
                         with v3.VTabs(
                             v_model=("inspector_subtab", "viewport"),
@@ -2767,7 +2875,7 @@ class KanamApp(TrameApp):
                                 value="metrics",
                                 disabled=("!has_inspector_cell",),
                             )
-                        with html.Div(classes="d-flex align-center ga-2"):
+                        with html.Div(classes="d-flex flex-wrap align-center ga-2"):
                             v3.VChip(
                                 "{{ inspector_filename }}",
                                 v_if="inspector_sidebar_collapsed && inspector_filename",
@@ -2775,19 +2883,78 @@ class KanamApp(TrameApp):
                                 variant="tonal",
                                 color="info",
                             )
-                            v3.VBtn(
-                                "{{ inspector_sidebar_collapsed ? 'Show Panel' : 'Hide Panel' }}",
-                                size="small",
-                                variant="tonal",
-                                color="secondary",
-                                prepend_icon=(
-                                    "inspector_sidebar_collapsed ? 'mdi-dock-left' : 'mdi-arrow-collapse-left'",
-                                ),
-                                click="inspector_sidebar_collapsed = !inspector_sidebar_collapsed",
+                            v3.VSelect(
+                                v_if="inspector_cell_items.length > 1",
+                                v_model=("inspector_selected_cell_idx", 0),
+                                items=("inspector_cell_items", []),
+                                item_title="title",
+                                item_value="value",
+                                label="Select Cell in Batch",
+                                variant="outlined",
+                                density="compact",
+                                hide_details=True,
+                                style="min-width: 175px; max-width: 230px;",
+                            )
+                            with v3.VMenu(
+                                v_if="dimension_mode === '2D'",
+                                location="bottom end",
+                                close_on_content_click=False,
+                            ):
+                                with v3.Template(v_slot_activator="{ props }"):
+                                    v3.VBtn(
+                                        "Styling",
+                                        size="small",
+                                        variant="text",
+                                        prepend_icon="mdi-palette-outline",
+                                        append_icon="mdi-chevron-down",
+                                        v_bind="props",
+                                    )
+                                with v3.VCard(min_width="250", classes="pa-3"):
+                                    html.Div(
+                                        "2D Plot Styling",
+                                        classes="text-caption font-weight-bold mb-2",
+                                    )
+                                    v3.VTextField(
+                                        v_model=("inspector_bg", "0"),
+                                        label="Background",
+                                        variant="outlined",
+                                        density="compact",
+                                        hide_details=True,
+                                        classes="mb-2",
+                                    )
+                                    v3.VTextField(
+                                        v_model=("inspector_fg", "255"),
+                                        label="Foreground",
+                                        variant="outlined",
+                                        density="compact",
+                                        hide_details=True,
+                                        classes="mb-2",
+                                    )
+                                    v3.VTextField(
+                                        v_model=("inspector_size", 512),
+                                        label="Size (px)",
+                                        type="number",
+                                        variant="outlined",
+                                        density="compact",
+                                        hide_details=True,
+                                    )
+                            self._build_export_bar(
+                                disabled_expr="!has_inspector_cell",
+                                trigger_name="export_inspector_cell",
+                                filename_prefix_js="'inspected_cell'",
+                                pass_index=False,
+                                is_3d_expr="inspector_is_3d || inspector_is_extruded_2d",
+                                show_zip=False,
                             )
 
-                    with html.Div(v_show="inspector_subtab === 'viewport'"):
-                        with html.Div(v_show="dimension_mode === '2D'"):
+                    with html.Div(
+                        v_show="inspector_subtab === 'viewport'",
+                        classes="kanam-viewport-host",
+                    ):
+                        with html.Div(
+                            v_show="dimension_mode === '2D'",
+                            classes="kanam-viewport-host",
+                        ):
                             build_2d_viewport(
                                 image_state_key="inspector_image_url",
                                 tile_state_key="inspector_periodic_tile",
@@ -2797,7 +2964,10 @@ class KanamApp(TrameApp):
                                 on_render_refresh=self.refresh_inspector_view,
                             )
 
-                        with html.Div(v_show="dimension_mode === '3D'"):
+                        with html.Div(
+                            v_show="dimension_mode === '3D'",
+                            classes="kanam-viewport-host",
+                        ):
                             self._inspector_3d_view = build_3d_viewport(
                                 plotter=self._inspector_plotter,
                                 tile_state_key="inspector_periodic_tile_3d",
@@ -2825,16 +2995,6 @@ class KanamApp(TrameApp):
                             refresh_cb=self.refresh_inspector_statistics,
                             select_cell_cb=self.select_inspector_cell_from_stats,
                         )
-
-                    self._build_export_bar(
-                        title="Re-Export Loaded Cell:",
-                        disabled_expr="!has_inspector_cell",
-                        trigger_name="export_inspector_cell",
-                        filename_prefix_js="'inspected_cell'",
-                        pass_index=False,
-                        is_3d_expr="inspector_is_3d || inspector_is_extruded_2d",
-                        show_zip=False,
-                    )
 
     # ------------------------------------------------------------------
     # Batch Export Tab Logic & UI
@@ -3311,11 +3471,11 @@ class KanamApp(TrameApp):
             v_show="active_page === 'export'", fluid=True, classes="pa-0"
         ):
             with v3.VRow():
-                # Left: Options panel
+                # Left: Options panel (clean tabbed layout matching Generator)
                 with v3.VCol(cols="12", lg="5"):
-                    with v3.VCard(variant="outlined", classes="mb-3"):
+                    with v3.VCard(variant="outlined", classes="mb-3 kanam-surface"):
                         with v3.VCardTitle(
-                            classes="text-subtitle-1 font-weight-bold d-flex align-center"
+                            classes="text-subtitle-1 font-weight-medium d-flex align-center py-3 px-4"
                         ):
                             v3.VIcon(
                                 "mdi-export-variant",
@@ -3324,260 +3484,269 @@ class KanamApp(TrameApp):
                                 classes="mr-2",
                             )
                             html.Span("Batch Export & Re-render")
-                        with v3.VCardText():
-                            html.Div(
-                                "Point to a local .npz/.npy archive to unpack raster images, or a .jsonl batch to faithfully re-render at any resolution and color mode.",
-                                classes="text-caption text-medium-emphasis mb-3",
-                            )
-                            v3.VTextField(
-                                v_model=("export_input_path", ""),
-                                label="Input File Path (.npz, .npy, .jsonl)",
-                                placeholder="/path/to/batch.npz or /path/to/batch.jsonl",
-                                variant="outlined",
+                        v3.VDivider()
+                        with v3.VCardText(classes="pa-4"):
+                            with v3.VTabs(
+                                v_model=("export_options_tab", "source"),
                                 density="compact",
-                                prepend_inner_icon="mdi-file-outline",
-                                classes="mb-2",
-                                hide_details=True,
-                            )
-                            with html.Div(classes="d-flex flex-wrap ga-2 mb-3"):
-                                v3.VBtn(
-                                    "Browse...",
-                                    size="small",
-                                    variant="tonal",
-                                    color="primary",
-                                    prepend_icon="mdi-folder-open-outline",
-                                    click=(self.open_file_browser, "['input']"),
-                                )
-                                v3.VBtn(
-                                    "Inspect File",
-                                    size="small",
-                                    variant="tonal",
-                                    color="secondary",
-                                    prepend_icon="mdi-magnify",
-                                    disabled=("!export_input_path",),
-                                    click=self.inspect_export_file,
-                                )
-                                v3.VBtn(
-                                    "Evaluate Statistics",
-                                    size="small",
-                                    variant="tonal",
-                                    color="primary",
-                                    prepend_icon="mdi-chart-bell-curve-cumulative",
-                                    disabled=(
-                                        "batch_stats_loading || !export_input_path",
-                                    ),
-                                    click=self.evaluate_batch_statistics,
-                                )
-                            v3.VAlert(
-                                v_if="export_info_msg",
-                                type="info",
-                                variant="tonal",
-                                density="compact",
-                                text=("export_info_msg",),
-                                classes="mb-3",
-                            )
-
-                            v3.VDivider(classes="my-3")
-                            v3.VTextField(
-                                v_model=("export_output_path", ""),
-                                label="Output Path (optional)",
-                                placeholder="Leave blank for default next to input",
-                                variant="outlined",
-                                density="compact",
-                                prepend_inner_icon="mdi-folder-outline",
-                                classes="mb-2",
-                                hide_details=True,
-                            )
-                            v3.VBtn(
-                                "Browse Folder...",
-                                size="small",
-                                variant="tonal",
                                 color="primary",
-                                prepend_icon="mdi-folder-open-outline",
-                                click=(self.open_file_browser, "['output']"),
-                                classes="mb-3",
-                            )
-                            with v3.VRow(dense=True, classes="mb-2"):
-                                with v3.VCol(cols="6"):
-                                    v3.VSelect(
-                                        v_model=("export_format", "png"),
-                                        items=("export_format_items", ["png", "jpg", "jpeg", "webp"]),
-                                        label="Output Format",
-                                        variant="outlined",
-                                        density="compact",
-                                        hide_details=True,
-                                    )
-                                with v3.VCol(cols="6"):
-                                    v3.VTextField(
-                                        v_model=("export_prefix", ""),
-                                        label="Prefix (optional)",
-                                        placeholder="cell / batch",
-                                        variant="outlined",
-                                        density="compact",
-                                        hide_details=True,
-                                    )
-                            v3.VTextField(
-                                v_if="export_input_kind === 'npz'",
-                                v_model=("export_key", "images"),
-                                label="NPZ Array Key",
-                                variant="outlined",
-                                density="compact",
-                                classes="mb-3",
-                                hide_details=True,
-                            )
+                                grow=True,
+                                classes="border-b mb-3",
+                            ):
+                                v3.VTab("Source & Output", value="source")
+                                v3.VTab("Options & Subset", value="options")
 
-                            # Re-render options (JSONL only)
-                            with html.Div(v_if="export_input_kind === 'jsonl'"):
-                                v3.VDivider(classes="my-3")
+                            with html.Div(v_show="export_options_tab === 'source'"):
                                 html.Div(
-                                    "Re-render Settings (.jsonl)",
-                                    classes="text-subtitle-2 font-weight-bold mb-2",
+                                    "Select a local .npz/.npy archive to unpack or a .jsonl batch to re-render.",
+                                    classes="text-caption text-medium-emphasis mb-3",
                                 )
-                                with v3.VRow(dense=True, classes="mb-2"):
-                                    with v3.VCol(cols="4"):
-                                        v3.VTextField(
-                                            v_model=("export_size_w", 512),
-                                            label="Width (px)",
-                                            type="number",
-                                            variant="outlined",
-                                            density="compact",
-                                            hide_details=True,
-                                        )
-                                    with v3.VCol(cols="4"):
-                                        v3.VTextField(
-                                            v_model=("export_size_h", 512),
-                                            label="Height (px)",
-                                            type="number",
-                                            variant="outlined",
-                                            density="compact",
-                                            hide_details=True,
-                                        )
-                                    with v3.VCol(cols="4"):
-                                        v3.VSelect(
-                                            v_model=("export_color_mode", "rgb"),
-                                            items=(["rgb", "grayscale", "binary"],),
-                                            label="Color Mode",
-                                            variant="outlined",
-                                            density="compact",
-                                            hide_details=True,
-                                        )
-                                with v3.VRow(dense=True, classes="mb-2"):
-                                    with v3.VCol(cols="4"):
-                                        v3.VTextField(
-                                            v_model=("export_background", 0),
-                                            label="Background",
-                                            type="number",
-                                            variant="outlined",
-                                            density="compact",
-                                            hide_details=True,
-                                        )
-                                    with v3.VCol(cols="4"):
-                                        v3.VTextField(
-                                            v_model=("export_facecolor", 255),
-                                            label="Facecolor",
-                                            type="number",
-                                            variant="outlined",
-                                            density="compact",
-                                            hide_details=True,
-                                        )
-                                    with v3.VCol(cols="4"):
-                                        v3.VTextField(
-                                            v_model=("export_dpi", 100),
-                                            label="DPI",
-                                            type="number",
-                                            variant="outlined",
-                                            density="compact",
-                                            hide_details=True,
-                                        )
                                 v3.VTextField(
-                                    v_model=("export_custom_shapes_path", ""),
-                                    label="Custom Shapes .py Path (optional)",
-                                    placeholder="/path/to/custom_shapes.py",
+                                    v_model=("export_input_path", ""),
+                                    label="Input File Path (.npz, .npy, .jsonl)",
+                                    placeholder="/path/to/batch.npz or /path/to/batch.jsonl",
                                     variant="outlined",
                                     density="compact",
+                                    prepend_inner_icon="mdi-file-outline",
                                     classes="mb-2",
                                     hide_details=True,
                                 )
-                                v3.VBtn(
-                                    "Browse .py...",
-                                    size="small",
+                                with html.Div(classes="d-flex flex-wrap ga-2 mb-3"):
+                                    v3.VBtn(
+                                        "Browse...",
+                                        size="small",
+                                        variant="tonal",
+                                        color="primary",
+                                        prepend_icon="mdi-folder-open-outline",
+                                        click=(self.open_file_browser, "['input']"),
+                                    )
+                                    v3.VBtn(
+                                        "Inspect File",
+                                        size="small",
+                                        variant="text",
+                                        color="primary",
+                                        prepend_icon="mdi-magnify",
+                                        disabled=("!export_input_path",),
+                                        click=self.inspect_export_file,
+                                    )
+                                    v3.VBtn(
+                                        "Evaluate Statistics",
+                                        size="small",
+                                        variant="text",
+                                        color="primary",
+                                        prepend_icon="mdi-chart-bell-curve-cumulative",
+                                        disabled=(
+                                            "batch_stats_loading || !export_input_path",
+                                        ),
+                                        click=self.evaluate_batch_statistics,
+                                    )
+                                v3.VAlert(
+                                    v_if="export_info_msg",
+                                    type="info",
                                     variant="tonal",
-                                    color="primary",
-                                    prepend_icon="mdi-folder-open-outline",
-                                    click=(self.open_file_browser, "['custom_shapes']"),
-                                    classes="mb-2",
+                                    density="compact",
+                                    text=("export_info_msg",),
+                                    classes="mb-3",
                                 )
 
-                            v3.VDivider(classes="my-3")
-                            html.Div(
-                                "Selection & Execution",
-                                classes="text-subtitle-2 font-weight-bold mb-2",
-                            )
-                            with v3.VRow(dense=True, classes="mb-2"):
-                                with v3.VCol(cols="5"):
-                                    v3.VSelect(
-                                        v_model=("export_selection_mode", "all"),
-                                        items=(
-                                            [
-                                                {"title": "All cells", "value": "all"},
-                                                {"title": "Range (start:stop:step)", "value": "range"},
-                                                {"title": "Indices (0,5,42)", "value": "indices"},
-                                            ],
-                                        ),
-                                        item_title="title",
-                                        item_value="value",
-                                        label="Subset",
-                                        variant="outlined",
-                                        density="compact",
-                                        hide_details=True,
-                                    )
-                                with v3.VCol(cols="7"):
+                                with html.Div(classes="pt-3 mt-2 kanam-section-sep"):
                                     v3.VTextField(
-                                        v_model=("export_selection_value", ""),
-                                        label="Range / Indices",
-                                        placeholder="0:100:2 or 0,5,42",
-                                        disabled=("export_selection_mode === 'all'",),
+                                        v_model=("export_output_path", ""),
+                                        label="Output Path (optional)",
+                                        placeholder="Leave blank for default next to input",
                                         variant="outlined",
                                         density="compact",
+                                        prepend_inner_icon="mdi-folder-outline",
+                                        classes="mb-2",
                                         hide_details=True,
                                     )
-                            with v3.VRow(dense=True, align="center"):
-                                with v3.VCol(cols="4"):
-                                    v3.VTextField(
-                                        v_model=("export_workers", 1),
-                                        label="Workers (0=all)",
-                                        type="number",
-                                        variant="outlined",
-                                        density="compact",
-                                        hide_details=True,
-                                    )
-                                with v3.VCol(cols="4"):
-                                    v3.VTextField(
-                                        v_if="export_format === 'png'",
-                                        v_model=("export_compress_level", 3),
-                                        label="PNG Level (0-9)",
-                                        type="number",
-                                        variant="outlined",
-                                        density="compact",
-                                        hide_details=True,
-                                    )
-                                    v3.VTextField(
-                                        v_if="['jpg', 'jpeg', 'webp'].includes(export_format)",
-                                        v_model=("export_quality", 95),
-                                        label="Quality (1-100)",
-                                        type="number",
-                                        variant="outlined",
-                                        density="compact",
-                                        hide_details=True,
-                                    )
-                                with v3.VCol(cols="4"):
-                                    v3.VSwitch(
-                                        v_model=("export_overwrite", False),
-                                        label="Overwrite",
+                                    v3.VBtn(
+                                        "Browse Folder...",
+                                        size="small",
+                                        variant="text",
                                         color="primary",
+                                        prepend_icon="mdi-folder-open-outline",
+                                        click=(self.open_file_browser, "['output']"),
+                                        classes="mb-3",
+                                    )
+                                    with v3.VRow(dense=True, classes="mb-2"):
+                                        with v3.VCol(cols="6"):
+                                            v3.VSelect(
+                                                v_model=("export_format", "png"),
+                                                items=("export_format_items", ["png", "jpg", "jpeg", "webp"]),
+                                                label="Output Format",
+                                                variant="outlined",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                        with v3.VCol(cols="6"):
+                                            v3.VTextField(
+                                                v_model=("export_prefix", ""),
+                                                label="Prefix (optional)",
+                                                placeholder="cell / batch",
+                                                variant="outlined",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                    v3.VTextField(
+                                        v_if="export_input_kind === 'npz'",
+                                        v_model=("export_key", "images"),
+                                        label="NPZ Array Key",
+                                        variant="outlined",
                                         density="compact",
                                         hide_details=True,
                                     )
+
+                            with html.Div(v_show="export_options_tab === 'options'"):
+                                # Re-render options (JSONL only)
+                                with html.Div(v_if="export_input_kind === 'jsonl'", classes="mb-3 pb-3 border-b"):
+                                    html.Div(
+                                        "Re-render Settings (.jsonl)",
+                                        classes="text-caption font-weight-bold text-medium-emphasis mb-2",
+                                    )
+                                    with v3.VRow(dense=True, classes="mb-2"):
+                                        with v3.VCol(cols="4"):
+                                            v3.VTextField(
+                                                v_model=("export_size_w", 512),
+                                                label="Width (px)",
+                                                type="number",
+                                                variant="outlined",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                        with v3.VCol(cols="4"):
+                                            v3.VTextField(
+                                                v_model=("export_size_h", 512),
+                                                label="Height (px)",
+                                                type="number",
+                                                variant="outlined",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                        with v3.VCol(cols="4"):
+                                            v3.VSelect(
+                                                v_model=("export_color_mode", "rgb"),
+                                                items=(["rgb", "grayscale", "binary"],),
+                                                label="Color Mode",
+                                                variant="outlined",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                    with v3.VRow(dense=True, classes="mb-2"):
+                                        with v3.VCol(cols="4"):
+                                            v3.VTextField(
+                                                v_model=("export_background", 0),
+                                                label="Background",
+                                                type="number",
+                                                variant="outlined",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                        with v3.VCol(cols="4"):
+                                            v3.VTextField(
+                                                v_model=("export_facecolor", 255),
+                                                label="Facecolor",
+                                                type="number",
+                                                variant="outlined",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                        with v3.VCol(cols="4"):
+                                            v3.VTextField(
+                                                v_model=("export_dpi", 100),
+                                                label="DPI",
+                                                type="number",
+                                                variant="outlined",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                    v3.VTextField(
+                                        v_model=("export_custom_shapes_path", ""),
+                                        label="Custom Shapes .py Path (optional)",
+                                        placeholder="/path/to/custom_shapes.py",
+                                        variant="outlined",
+                                        density="compact",
+                                        classes="mb-2",
+                                        hide_details=True,
+                                    )
+                                    v3.VBtn(
+                                        "Browse .py...",
+                                        size="small",
+                                        variant="text",
+                                        color="primary",
+                                        prepend_icon="mdi-folder-open-outline",
+                                        click=(self.open_file_browser, "['custom_shapes']"),
+                                    )
+
+                                html.Div(
+                                    "Selection & Execution",
+                                    classes="text-caption font-weight-bold text-medium-emphasis mb-2",
+                                )
+                                with v3.VRow(dense=True, classes="mb-2"):
+                                    with v3.VCol(cols="5"):
+                                        v3.VSelect(
+                                            v_model=("export_selection_mode", "all"),
+                                            items=(
+                                                [
+                                                    {"title": "All cells", "value": "all"},
+                                                    {"title": "Range (start:stop:step)", "value": "range"},
+                                                    {"title": "Indices (0,5,42)", "value": "indices"},
+                                                ],
+                                            ),
+                                            item_title="title",
+                                            item_value="value",
+                                            label="Subset",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                    with v3.VCol(cols="7"):
+                                        v3.VTextField(
+                                            v_model=("export_selection_value", ""),
+                                            label="Range / Indices",
+                                            placeholder="0:100:2 or 0,5,42",
+                                            disabled=("export_selection_mode === 'all'",),
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                with v3.VRow(dense=True, align="center"):
+                                    with v3.VCol(cols="4"):
+                                        v3.VTextField(
+                                            v_model=("export_workers", 1),
+                                            label="Workers (0=all)",
+                                            type="number",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                    with v3.VCol(cols="4"):
+                                        v3.VTextField(
+                                            v_if="export_format === 'png'",
+                                            v_model=("export_compress_level", 3),
+                                            label="PNG Level (0-9)",
+                                            type="number",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                        v3.VTextField(
+                                            v_if="['jpg', 'jpeg', 'webp'].includes(export_format)",
+                                            v_model=("export_quality", 95),
+                                            label="Quality (1-100)",
+                                            type="number",
+                                            variant="outlined",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
+                                    with v3.VCol(cols="4"):
+                                        v3.VSwitch(
+                                            v_model=("export_overwrite", False),
+                                            label="Overwrite",
+                                            color="primary",
+                                            density="compact",
+                                            hide_details=True,
+                                        )
 
                 # Right: Export / Batch Statistics Tabs
                 with v3.VCol(cols="12", lg="7"):
@@ -3599,28 +3768,8 @@ class KanamApp(TrameApp):
                         )
 
                     with html.Div(v_show="export_subtab === 'export'"):
-                        with v3.VCard(variant="outlined", classes="mb-3"):
-                            with v3.VCardTitle(
-                                classes="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between"
-                            ):
-                                html.Span("Equivalent CLI Command")
-                                v3.VBtn(
-                                    "Copy",
-                                    size="small",
-                                    variant="tonal",
-                                    color="primary",
-                                    prepend_icon="mdi-content-copy",
-                                    click="window.navigator && navigator.clipboard.writeText(export_cli_preview)",
-                                )
-                            with v3.VCardText():
-                                html.Pre(
-                                    "{{ export_cli_preview }}",
-                                    classes="pa-3 rounded bg-grey-lighten-4 text-body-2",
-                                    style="white-space: pre-wrap; word-break: break-all; font-family: monospace;",
-                                )
-
-                        with v3.VCard(variant="outlined"):
-                            with v3.VCardText():
+                        with v3.VCard(variant="outlined", classes="kanam-surface"):
+                            with v3.VCardText(classes="pa-4"):
                                 v3.VBtn(
                                     "Run Export",
                                     color="primary",
@@ -3636,7 +3785,7 @@ class KanamApp(TrameApp):
                                     v3.VProgressLinear(
                                         model_value=("export_progress_pct", 0),
                                         color="primary",
-                                        height="8",
+                                        height="6",
                                         rounded=True,
                                         classes="mb-1",
                                     )
@@ -3650,7 +3799,7 @@ class KanamApp(TrameApp):
                                     variant="tonal",
                                     density="compact",
                                     text=("export_success_msg",),
-                                    classes="mt-2",
+                                    classes="mb-2",
                                 )
                                 v3.VAlert(
                                     v_if="export_error",
@@ -3658,8 +3807,30 @@ class KanamApp(TrameApp):
                                     variant="tonal",
                                     density="compact",
                                     text=("export_error",),
-                                    classes="mt-2",
+                                    classes="mb-2",
                                 )
+
+                                with html.Div(classes="pt-3 mt-2 kanam-section-sep"):
+                                    with html.Div(
+                                        classes="d-flex align-center justify-space-between mb-2"
+                                    ):
+                                        html.Span(
+                                            "Equivalent CLI Command",
+                                            classes="text-caption font-weight-medium text-medium-emphasis",
+                                        )
+                                        v3.VBtn(
+                                            "Copy",
+                                            size="x-small",
+                                            variant="text",
+                                            color="primary",
+                                            prepend_icon="mdi-content-copy",
+                                            click="window.navigator && navigator.clipboard.writeText(export_cli_preview)",
+                                        )
+                                    html.Pre(
+                                        "{{ export_cli_preview }}",
+                                        classes="pa-3 rounded kanam-code-block text-body-2",
+                                        style="white-space: pre-wrap; word-break: break-all; font-family: monospace;",
+                                    )
 
                     with html.Div(v_show="export_subtab === 'stats'"):
                         with v3.VCard(variant="outlined", classes="mb-3"):
@@ -3799,7 +3970,7 @@ class KanamApp(TrameApp):
                             ):
                                 with v3.Template(v_slot_prepend=True):
                                     v3.VIcon(
-                                        ("entry.is_dir ? 'mdi-folder' : 'mdi-file-outline'",),
+                                        icon=("entry.is_dir ? 'mdi-folder' : 'mdi-file-outline'",),
                                         color=("entry.is_dir ? 'amber-darken-2' : 'primary'",),
                                         size="small",
                                     )
@@ -3832,7 +4003,8 @@ class KanamApp(TrameApp):
     def _build_export_bar(
         self,
         *,
-        title: str,
+        title: str | None = None,
+        button_label: str = "Export Cell",
         disabled_expr: str,
         trigger_name: str,
         filename_prefix_js: str,
@@ -3840,137 +4012,145 @@ class KanamApp(TrameApp):
         is_3d_expr: str,
         show_zip: bool,
     ) -> None:
-        with v3.VCard(variant="outlined"):
-            with v3.VCardText(
-                classes="py-2 px-3 d-flex flex-wrap align-center ga-2"
-            ):
-                html.Span(title, classes="text-subtitle-2 font-weight-bold mr-2")
-                base_formats = [
-                    ("PNG", "png", "image/png"),
-                    ("PDF", "pdf", "application/pdf"),
-                    ("JSON", "json", "application/json"),
-                    ("JSONL", "jsonl", "application/x-ndjson"),
-                    ("YAML", "yaml", "text/yaml"),
-                    ("NPY", "npy", "application/octet-stream"),
-                    ("NPZ", "npz", "application/octet-stream"),
-                ]
-                for label, fmt, mime in base_formats:
-                    args_js = (
-                        f"[selected_cell_idx, '{fmt}']"
-                        if pass_index
-                        else f"['{fmt}']"
-                    )
+        base_formats = [
+            ("PNG (.png)", "png", "image/png"),
+            ("PDF (.pdf)", "pdf", "application/pdf"),
+            ("JSON (.json)", "json", "application/json"),
+            ("JSONL (.jsonl)", "jsonl", "application/x-ndjson"),
+            ("YAML (.yaml)", "yaml", "text/yaml"),
+            ("NumPy (.npy)", "npy", "application/octet-stream"),
+            ("NPZ (.npz)", "npz", "application/octet-stream"),
+        ]
+        mesh_formats = [
+            ("VTK (.vtk)", "vtk"),
+            ("VTU (.vtu)", "vtu"),
+            ("STL (.stl)", "stl"),
+        ]
+        with html.Div(classes="d-flex flex-wrap align-center ga-2"):
+            if title:
+                html.Span(title, classes="text-caption text-medium-emphasis")
+            with v3.VMenu(location="bottom end"):
+                with v3.Template(v_slot_activator="{ props }"):
                     v3.VBtn(
-                        label,
+                        button_label,
                         size="small",
-                        variant="tonal",
+                        variant="outlined",
+                        prepend_icon="mdi-download-outline",
+                        append_icon="mdi-chevron-down",
+                        title="Export selected cell image, geometry, or mesh",
                         disabled=(disabled_expr,),
-                        click=(
-                            f"utils.download({filename_prefix_js} + '.{fmt}', "
-                            f"trigger('{trigger_name}', {args_js}), '{mime}')"
-                        ),
+                        v_bind="props",
                     )
-                for label, fmt in [("VTK", "vtk"), ("VTU", "vtu"), ("STL", "stl")]:
-                    args_js = (
-                        f"[selected_cell_idx, '{fmt}']"
-                        if pass_index
-                        else f"['{fmt}']"
-                    )
-                    v3.VBtn(
-                        label,
-                        v_if=is_3d_expr,
-                        size="small",
-                        variant="tonal",
-                        color="secondary",
-                        disabled=(disabled_expr,),
-                        click=(
-                            f"utils.download({filename_prefix_js} + '.{fmt}', "
-                            f"trigger('{trigger_name}', {args_js}), 'application/octet-stream')"
-                        ),
-                    )
-                if show_zip:
-                    v3.VSpacer()
-                    v3.VBtn(
-                        "Download All (.zip)",
-                        size="small",
-                        color="primary",
-                        variant="flat",
-                        prepend_icon="mdi-folder-zip-outline",
-                        disabled=("!has_records",),
-                        click=(
-                            "utils.download('kanam_batch.zip', "
-                            "trigger('export_studio_zip', []), 'application/zip')"
-                        ),
-                    )
+                with v3.VList(density="compact", min_width="170"):
+                    for label, fmt, mime in base_formats:
+                        args_js = (
+                            f"[selected_cell_idx, '{fmt}']"
+                            if pass_index
+                            else f"['{fmt}']"
+                        )
+                        v3.VListItem(
+                            title=label,
+                            click=(
+                                f"utils.download({filename_prefix_js} + '.{fmt}', "
+                                f"trigger('{trigger_name}', {args_js}), '{mime}')"
+                            ),
+                        )
+                    v3.VDivider(v_if=is_3d_expr)
+                    for label, fmt in mesh_formats:
+                        args_js = (
+                            f"[selected_cell_idx, '{fmt}']"
+                            if pass_index
+                            else f"['{fmt}']"
+                        )
+                        v3.VListItem(
+                            title=label,
+                            v_if=is_3d_expr,
+                            click=(
+                                f"utils.download({filename_prefix_js} + '.{fmt}', "
+                                f"trigger('{trigger_name}', {args_js}), 'application/octet-stream')"
+                            ),
+                        )
+
+            if show_zip:
+                v3.VBtn(
+                    "Download All (.zip)",
+                    size="small",
+                    color="primary",
+                    variant="tonal",
+                    prepend_icon="mdi-folder-zip-outline",
+                    disabled=("!has_records",),
+                    click=(
+                        "utils.download('kanam_batch.zip', "
+                        "trigger('export_studio_zip', []), 'application/zip')"
+                    ),
+                )
 
     def _build_metrics_card(
-        self, *, metrics_key: str, has_solver_key: str
+        self, *, metrics_key: str, has_solver_key: str, fill_height: bool = False
     ) -> None:
-        with v3.VCard(variant="outlined", classes="mb-3"):
+        card_classes = "kanam-surface fill-height" if fill_height else "mb-3 kanam-surface"
+        col_lg = "6" if fill_height else None
+        with v3.VCard(variant="outlined", classes=card_classes):
             v3.VCardTitle(
-                "Cell Summary & Metrics",
-                classes="text-subtitle-1 font-weight-bold",
+                "Cell Summary",
+                classes="text-subtitle-2 font-weight-bold py-2 px-4",
             )
-            with v3.VCardText():
-                with v3.VTable(density="compact"):
-                    with html.Tbody():
-                        rows = [
-                            ("Domain Bounds", f"{metrics_key}.bounds"),
-                            ("Domain Area / Volume", f"{metrics_key}.domain_area"),
-                            (
-                                "Total Inclusions",
-                                f"{metrics_key}.total_inclusions",
-                            ),
-                            (
-                                "Primary Inclusions",
-                                f"{metrics_key}.primary_inclusions",
-                            ),
-                            (
-                                "Periodic Copies",
-                                f"{metrics_key}.periodic_copies",
-                            ),
-                            (
-                                "Realized Volume Fraction",
-                                f"{metrics_key}.realized_vf",
-                            ),
-                            (
-                                "BBox Overlap Pairs",
-                                f"{metrics_key}.bbox_overlaps",
-                            ),
-                        ]
-                        for label, expr in rows:
-                            with html.Tr():
-                                html.Td(label, classes="font-weight-medium")
-                                html.Td("{{ " + expr + " }}")
-
-                        solver_rows = [
-                            ("Seed", f"{metrics_key}.seed"),
-                            ("Solver Status", f"{metrics_key}.status"),
-                            ("Iterations", f"{metrics_key}.iter_count"),
-                            ("Final f(x)", f"{metrics_key}.final_f"),
-                            (
-                                "Elapsed Time (s)",
-                                f"{metrics_key}.elapsed_seconds",
-                            ),
-                        ]
-                        for label, expr in solver_rows:
-                            with html.Tr(v_if=has_solver_key):
-                                html.Td(label, classes="font-weight-medium")
-                                html.Td("{{ " + expr + " }}")
+            v3.VDivider()
+            with v3.VCardText(classes="pa-4"):
+                rows = [
+                    ("Domain Bounds", f"{metrics_key}.bounds"),
+                    ("Area / Volume", f"{metrics_key}.domain_area"),
+                    ("Total Inclusions", f"{metrics_key}.total_inclusions"),
+                    ("Primary Inclusions", f"{metrics_key}.primary_inclusions"),
+                    ("Periodic Copies", f"{metrics_key}.periodic_copies"),
+                    ("Realized VF", f"{metrics_key}.realized_vf"),
+                    ("BBox Overlaps", f"{metrics_key}.bbox_overlaps"),
+                ]
+                solver_rows = [
+                    ("Seed", f"{metrics_key}.seed"),
+                    ("Solver Status", f"{metrics_key}.status"),
+                    ("Iterations", f"{metrics_key}.iter_count"),
+                    ("Final f(x)", f"{metrics_key}.final_f"),
+                    ("Elapsed (s)", f"{metrics_key}.elapsed_seconds"),
+                ]
+                col_kwargs = {"cols": "6", "sm": "4", "classes": "mb-2"}
+                if col_lg is not None:
+                    col_kwargs["lg"] = col_lg
+                with v3.VRow(dense=True):
+                    for label, expr in rows:
+                        with v3.VCol(**col_kwargs):
+                            html.Div(
+                                label,
+                                classes="text-caption text-medium-emphasis",
+                            )
+                            html.Div(
+                                "{{ " + expr + " }}",
+                                classes="text-body-2 font-weight-medium",
+                            )
+                    for label, expr in solver_rows:
+                        with v3.VCol(v_if=has_solver_key, **col_kwargs):
+                            html.Div(
+                                label,
+                                classes="text-caption text-medium-emphasis",
+                            )
+                            html.Div(
+                                "{{ " + expr + " }}",
+                                classes="text-body-2 font-weight-medium",
+                            )
 
                 with html.Div(
                     v_if=f"{metrics_key}.phase_counts",
-                    classes="mt-3 d-flex flex-wrap align-center ga-2",
+                    classes="mt-2 pt-2 kanam-section-sep d-flex flex-wrap align-center ga-2",
                 ):
                     html.Span(
-                        "Phase Counts:",
-                        classes="text-caption font-weight-bold text-medium-emphasis",
+                        "Phases:",
+                        classes="text-caption text-medium-emphasis",
                     )
                     v3.VChip(
                         "{{ pname }}: {{ pcount }}",
                         v_for=f"(pcount, pname) in {metrics_key}.phase_counts",
                         key=("pname",),
-                        size="small",
+                        size="x-small",
                         color="primary",
                         variant="tonal",
                     )
@@ -3986,7 +4166,7 @@ class KanamApp(TrameApp):
         show_scope_toggle: bool = True,
         show_cell_summary_card: bool = True,
     ) -> None:
-        """Build the interactive statistical validation & metrics panel."""
+        """Build the minimalist statistical validation & metrics panel."""
         scope_key = f"{prefix}_stats_scope"
         count_key = f"{prefix}_cell_count"
         boundary_key = f"{prefix}_stats_boundary"
@@ -3996,42 +4176,51 @@ class KanamApp(TrameApp):
         sum_key = f"{prefix}_stats_summary"
         plots_key = f"{prefix}_stats_plots"
         per_cell_key = f"{prefix}_stats_per_cell"
-        fig_mode_key = f"{prefix}_stats_fig_mode"
         fig_opts_key = f"{prefix}_stats_fig_opts"
+        active_fig_key = f"{prefix}_stats_active_fig"
+        popout_key = f"{prefix}_stats_popout"
+        titles_key = f"{prefix}_stats_plot_titles"
         trigger_name = f"export_{prefix}_stats"
         fig_trigger_name = f"export_{prefix}_stat_figure"
         fname_prefix_js = (
             f"({scope_key} === 'combined' ? 'combined_' + {count_key} + '_rves_stats' : 'cell_stats')"
         )
 
-        # Controls & Export bar
-        with v3.VCard(variant="outlined", classes="mb-3"):
-            with v3.VCardText(classes="py-2 px-3"):
-                with v3.VRow(align="center", dense=True):
-                    if show_scope_toggle:
-                        with v3.VCol(cols="auto"):
-                            with v3.VBtnToggle(
-                                v_model=(scope_key, "cell"),
-                                mandatory=True,
-                                density="compact",
-                                color="primary",
-                                variant="outlined",
-                            ):
-                                v3.VBtn(
-                                    "Selected Cell",
-                                    value="cell",
-                                    size="small",
-                                    prepend_icon="mdi-cube-outline",
-                                )
-                                v3.VBtn(
-                                    f"Combined ({{{{ {count_key} }}}} RVEs)",
-                                    value="combined",
-                                    size="small",
-                                    prepend_icon="mdi-chart-box-outline",
-                                    disabled=(f"{count_key} <= 1",),
-                                )
+        # Clean borderless top control strip
+        with html.Div(
+            classes="d-flex flex-wrap align-center justify-space-between ga-2 mb-3"
+        ):
+            with html.Div(classes="d-flex flex-wrap align-center ga-2"):
+                if show_scope_toggle:
+                    with v3.VBtnToggle(
+                        v_model=(scope_key, "cell"),
+                        mandatory=True,
+                        density="compact",
+                        color="primary",
+                        variant="outlined",
+                    ):
+                        v3.VBtn("Selected Cell", value="cell", size="x-small")
+                        v3.VBtn(
+                            f"Combined ({{{{ {count_key} }}}})",
+                            value="combined",
+                            size="x-small",
+                            disabled=(f"{count_key} <= 1",),
+                        )
 
-                    with v3.VCol(cols="auto"):
+                with v3.VMenu(
+                    location="bottom start",
+                    close_on_content_click=False,
+                ):
+                    with v3.Template(v_slot_activator="{ props }"):
+                        v3.VBtn(
+                            "Settings",
+                            size="small",
+                            variant="text",
+                            prepend_icon="mdi-tune-variant",
+                            append_icon="mdi-chevron-down",
+                            v_bind="props",
+                        )
+                    with v3.VCard(min_width="240", classes="pa-3"):
                         v3.VSelect(
                             v_model=(boundary_key, "auto"),
                             items=(
@@ -4043,13 +4232,12 @@ class KanamApp(TrameApp):
                             ),
                             item_title="title",
                             item_value="value",
+                            label="Boundary",
                             variant="outlined",
                             density="compact",
                             hide_details=True,
-                            style="width: 155px;",
+                            classes="mb-2",
                         )
-
-                    with v3.VCol(cols="auto"):
                         v3.VTextField(
                             v_model=(bins_key, 60),
                             label="Radial Bins",
@@ -4059,54 +4247,37 @@ class KanamApp(TrameApp):
                             variant="outlined",
                             density="compact",
                             hide_details=True,
-                            style="width: 110px;",
                         )
 
-                    with v3.VCol(cols="auto"):
+                v3.VBtn(
+                    icon="mdi-refresh",
+                    size="small",
+                    variant="text",
+                    click=refresh_cb,
+                    title="Recompute Statistical Metrics",
+                )
+
+            with html.Div(classes="d-flex flex-wrap align-center ga-1"):
+                with v3.VMenu(location="bottom end"):
+                    with v3.Template(v_slot_activator="{ props }"):
                         v3.VBtn(
-                            icon="mdi-refresh",
+                            "Export Metrics",
                             size="small",
-                            variant="text",
-                            click=refresh_cb,
-                            title="Recompute Statistical Metrics",
+                            variant="outlined",
+                            prepend_icon="mdi-chart-box-outline",
+                            append_icon="mdi-chevron-down",
+                            title="Export statistical metrics and summary plots",
+                            v_bind="props",
                         )
-
-                    with v3.VCol(cols="auto", classes="d-flex ga-1"):
-                        v3.VBtn(
-                            "Maximise All",
-                            size="x-small",
-                            variant="text",
-                            prepend_icon="mdi-arrow-expand-all",
-                            click=(
-                                self.set_all_stats_figures_mode,
-                                f"['{prefix}', 'maximised']",
-                            ),
-                        )
-                        v3.VBtn(
-                            "Minimise All",
-                            size="x-small",
-                            variant="text",
-                            prepend_icon="mdi-arrow-collapse-all",
-                            click=(
-                                self.set_all_stats_figures_mode,
-                                f"['{prefix}', 'minimised']",
-                            ),
-                        )
-
-                    v3.VSpacer()
-
-                    with v3.VCol(cols="auto", classes="d-flex flex-wrap ga-1"):
+                    with v3.VList(density="compact", min_width="190"):
                         for label, fmt, mime in (
-                            ("JSON", "json", "application/json"),
-                            ("CSV", "csv", "text/csv"),
-                            ("Plots PNG", "png", "image/png"),
-                            ("Plots PDF", "pdf", "application/pdf"),
+                            ("Metrics JSON (.json)", "json", "application/json"),
+                            ("Metrics CSV (.csv)", "csv", "text/csv"),
+                            ("Summary Sheet PNG (.png)", "png", "image/png"),
+                            ("Summary Sheet PDF (.pdf)", "pdf", "application/pdf"),
                         ):
-                            v3.VBtn(
-                                label,
-                                size="small",
-                                variant="tonal",
-                                color="primary" if fmt in ("png", "pdf") else "secondary",
+                            v3.VListItem(
+                                title=label,
                                 click=(
                                     f"utils.download({fname_prefix_js} + '.{fmt}', "
                                     f"trigger('{trigger_name}', ['{fmt}']), '{mime}')"
@@ -4129,267 +4300,360 @@ class KanamApp(TrameApp):
             classes="mb-3",
         )
 
-        # KPI Summary Strip
-        with v3.VRow(v_if=f"{sum_key}.voronoi_label", dense=True, classes="mb-3"):
-            kpis = [
-                (
-                    f"{{{{ {sum_key}.voronoi_label }}}}",
-                    f"{{{{ {sum_key}.voronoi_cv_str }}}}",
-                    f"{sum_key}.scope === 'combined' ? ('Pooled CV: ' + {sum_key}.voronoi_pooled_str) : ({sum_key}.periodic_label + ' · ' + {sum_key}.dimension + 'D')",
-                ),
-                (
-                    "NND1 / R (Mean ± SD)",
-                    f"{{{{ {sum_key}.nnd1_str }}}}",
-                    f"'NND2 / R: ' + {sum_key}.nnd2_str",
-                ),
-                (
-                    "Orientation vs CSR",
-                    f"{{{{ {sum_key}.orientation_str }}}}",
-                    "'KS test (high p = isotropic)'",
-                ),
-                (
-                    "RDF G(r) & Ripley L(r)/R",
-                    f"{{{{ 'Tail G: ' + {sum_key}.g_tail_str }}}}",
-                    f"'Peak: ' + {sum_key}.g_peak_str + ' · Tail L/R: ' + {sum_key}.l_tail_str",
-                ),
-                (
-                    "Packing & Shape",
-                    f"{{{{ 'VF: ' + {sum_key}.realized_vf_str }}}}",
-                    f"'R: ' + {sum_key}.ref_radius_str + ' · Gap: ' + {sum_key}.min_gap_str + ' · Ov: ' + {sum_key}.overlaps_str",
-                ),
-            ]
-            for title_expr, value_expr, sub_expr in kpis:
-                with v3.VCol(cols="12", sm="6", md="4"):
-                    with v3.VCard(variant="outlined", classes="fill-height"):
-                        with v3.VCardText(classes="py-2 px-3"):
+        # Unified KPI Summary Strip (single clean card instead of 5 separate boxes)
+        with v3.VCard(
+            v_if=f"{sum_key}.voronoi_label",
+            variant="outlined",
+            classes="mb-3 kanam-surface",
+        ):
+            with v3.VCardText(classes="py-3 px-4"):
+                kpis = [
+                    (
+                        f"{{{{ {sum_key}.voronoi_label }}}}",
+                        f"{{{{ {sum_key}.voronoi_cv_str }}}}",
+                        f"{sum_key}.scope === 'combined' ? ('Pooled: ' + {sum_key}.voronoi_pooled_str) : ({sum_key}.periodic_label + ' · ' + {sum_key}.dimension + 'D')",
+                    ),
+                    (
+                        "NND1 / R",
+                        f"{{{{ {sum_key}.nnd1_str }}}}",
+                        f"'NND2: ' + {sum_key}.nnd2_str",
+                    ),
+                    (
+                        "Orientation",
+                        f"{{{{ {sum_key}.orientation_str }}}}",
+                        "'KS vs CSR'",
+                    ),
+                    (
+                        "RDF & Ripley",
+                        f"{{{{ 'G: ' + {sum_key}.g_tail_str }}}}",
+                        f"'Peak ' + {sum_key}.g_peak_str + ' · L/R ' + {sum_key}.l_tail_str",
+                    ),
+                    (
+                        "Packing",
+                        f"{{{{ 'VF: ' + {sum_key}.realized_vf_str }}}}",
+                        f"'R ' + {sum_key}.ref_radius_str + ' · Gap ' + {sum_key}.min_gap_str",
+                    ),
+                ]
+                with v3.VRow(dense=True):
+                    for title_expr, value_expr, sub_expr in kpis:
+                        with v3.VCol(cols="6", sm="4", md="auto", style="flex: 1 1 160px;"):
                             html.Div(
                                 title_expr,
-                                classes="text-caption font-weight-bold text-medium-emphasis",
+                                classes="text-caption text-medium-emphasis",
                             )
                             html.Div(
                                 value_expr,
-                                classes="text-subtitle-1 font-weight-bold text-primary my-1",
+                                classes="text-subtitle-1 font-weight-bold text-primary",
                             )
                             html.Div(
                                 "{{ " + sub_expr + " }}",
                                 classes="text-caption text-medium-emphasis",
                             )
 
-        # Collapsible & Maximisable Statistical Figures Grid (defaulting to minimised)
-        with v3.VRow(
-            v_if=f"{plots_key}.voronoi || {plots_key}.nnd",
-            dense=True,
-            classes="mb-3",
-        ):
-            plot_specs = [
-                (
-                    "voronoi",
-                    "Voronoi Spatial Homogeneity",
-                    f"{sum_key}.voronoi_cv_str",
-                    "show_particles",
-                    "Show Inclusions (2D)",
-                ),
-                (
-                    "nnd",
-                    "Nearest Neighbour Distance PDF (NND1 & NND2)",
-                    f"{sum_key}.nnd1_str",
-                    "show_nnd2",
-                    "Show NND2 Curve",
-                ),
-                (
-                    "orientation",
-                    "Nearest Neighbour Orientation CDF vs CSR",
-                    f"{sum_key}.orientation_str",
-                    "show_csr",
-                    "Show CSR Reference",
-                ),
-                (
-                    "ripley",
-                    "Residual Ripley's K Function L(r) / R",
-                    f"{sum_key}.l_tail_str",
-                    "show_csr",
-                    "Show CSR Reference",
-                ),
-                (
-                    "rdf",
-                    "Radial Distribution Function G(r)",
-                    f"{sum_key}.g_tail_str",
-                    "show_csr",
-                    "Show CSR Reference",
-                ),
-            ]
-            for fig_key, card_title, badge_expr, special_opt, special_label in plot_specs:
-                src_key = f"{plots_key}.{fig_key}"
-                mode_expr = f"({fig_mode_key}['{fig_key}'] || 'minimised')"
-                with v3.VCol(
-                    v_if=src_key,
-                    cols="12",
-                    md=(f"{mode_expr} === 'maximised' ? 12 : 6",),
+        plot_specs = [
+            (
+                "voronoi",
+                "Voronoi Spatial Homogeneity",
+                f"{sum_key}.voronoi_cv_str",
+                "show_particles",
+                "Show Inclusions (2D)",
+            ),
+            (
+                "nnd",
+                "Nearest Neighbour Distance PDF (NND1 & NND2)",
+                f"{sum_key}.nnd1_str",
+                "show_nnd2",
+                "Show NND2 Curve",
+            ),
+            (
+                "orientation",
+                "Nearest Neighbour Orientation CDF vs CSR",
+                f"{sum_key}.orientation_str",
+                "show_csr",
+                "Show CSR Reference",
+            ),
+            (
+                "ripley",
+                "Residual Ripley's K Function L(r) / R",
+                f"{sum_key}.l_tail_str",
+                "show_csr",
+                "Show CSR Reference",
+            ),
+            (
+                "rdf",
+                "Radial Distribution Function G(r)",
+                f"{sum_key}.g_tail_str",
+                "show_csr",
+                "Show CSR Reference",
+            ),
+        ]
+        plot_select_items = [
+            {"title": title, "value": key}
+            for key, title, *_ in plot_specs
+        ]
+        self.state[titles_key] = {
+            key: title for key, title, *_ in plot_specs
+        }
+        has_plots_expr = f"{plots_key}.voronoi || {plots_key}.nnd"
+
+        # Two-column layout: Column 1 = Selected Diagnostic Plot, Column 2 = Cell Summary
+        with v3.VRow(align="stretch", classes="mb-3"):
+            plot_col_lg = (
+                (f"({scope_key} === 'cell') ? 7 : 12",)
+                if show_cell_summary_card
+                else 12
+            )
+            with v3.VCol(v_if=has_plots_expr, cols="12", lg=plot_col_lg):
+                with v3.VCard(
+                    variant="outlined",
+                    classes="kanam-surface fill-height d-flex flex-column",
                 ):
-                    with v3.VCard(variant="outlined", classes="fill-height"):
-                        with v3.VCardTitle(
-                            classes="text-subtitle-2 font-weight-bold py-2 px-3 d-flex align-center justify-space-between ga-1"
+                    with html.Div(
+                        classes="py-2 px-4 d-flex flex-wrap align-center justify-space-between ga-2"
+                    ):
+                        with html.Div(
+                            classes="d-flex align-center flex-wrap ga-2 flex-grow-1",
+                            style="min-width: 0;",
                         ):
-                            with html.Div(
-                                classes="d-flex align-center ga-2 text-truncate",
-                                style="cursor: pointer; min-width: 0;",
-                                click=(
-                                    self.toggle_stats_figure,
-                                    f"['{prefix}', '{fig_key}', 'maximise']",
+                            v3.VSelect(
+                                model_value=(active_fig_key, "voronoi"),
+                                update_modelValue=(
+                                    self.select_stats_figure,
+                                    f"['{prefix}', $event]",
                                 ),
-                            ):
-                                v3.VIcon(
-                                    (
-                                        f"{mode_expr} === 'maximised' ? 'mdi-chevron-down' : 'mdi-chevron-right'",
-                                    ),
-                                    size="small",
-                                )
-                                html.Span(card_title, classes="text-truncate")
+                                items=(f"{prefix}_stats_plot_items", plot_select_items),
+                                item_title="title",
+                                item_value="value",
+                                label="Diagnostic Plot",
+                                variant="outlined",
+                                density="compact",
+                                hide_details=True,
+                                style="min-width: 220px; max-width: 340px;",
+                            )
+                            for fig_key, _, badge_expr, _, _ in plot_specs:
                                 v3.VChip(
                                     "{{ " + badge_expr + " }}",
-                                    v_if=badge_expr,
+                                    v_if=f"{active_fig_key} === '{fig_key}' && {badge_expr}",
                                     size="x-small",
                                     variant="tonal",
                                     color="primary",
                                 )
-                            with html.Div(classes="d-flex align-center ga-1 flex-shrink-0"):
-                                v3.VBtn(
-                                    icon=(
-                                        f"{mode_expr} === 'maximised' ? 'mdi-arrow-collapse' : 'mdi-arrow-expand'",
-                                    ),
-                                    size="x-small",
-                                    variant="text",
-                                    title=(
-                                        f"{mode_expr} === 'maximised' ? 'Minimise figure' : 'Maximise figure in place'",
-                                    ),
-                                    click=(
-                                        self.toggle_stats_figure,
-                                        f"['{prefix}', '{fig_key}', 'maximise']",
-                                    ),
-                                )
-                                with v3.VMenu(location="bottom end"):
-                                    with v3.Template(v_slot_activator="{ props }"):
-                                        v3.VBtn(
-                                            icon="mdi-download",
-                                            size="x-small",
-                                            variant="text",
-                                            title="Download Figure",
-                                            v_bind="props",
-                                        )
-                                    with v3.VList(density="compact"):
-                                        for dl_label, dl_fmt, dl_mime in (
-                                            ("Download PNG", "png", "image/png"),
-                                            ("Download PDF", "pdf", "application/pdf"),
-                                            ("Download SVG", "svg", "image/svg+xml"),
-                                        ):
-                                            v3.VListItem(
-                                                title=dl_label,
-                                                prepend_icon="mdi-file-download-outline",
-                                                click=(
-                                                    f"utils.download({fname_prefix_js} + '_{fig_key}.{dl_fmt}', "
-                                                    f"trigger('{fig_trigger_name}', ['{fig_key}', '{dl_fmt}']), '{dl_mime}')"
-                                                ),
-                                            )
-                                with v3.VMenu(
-                                    location="bottom end",
-                                    close_on_content_click=False,
-                                ):
-                                    with v3.Template(v_slot_activator="{ props }"):
-                                        v3.VBtn(
-                                            icon="mdi-tune",
-                                            size="x-small",
-                                            variant="text",
-                                            title="Figure Options",
-                                            v_bind="props",
-                                        )
-                                    with v3.VCard(min_width="230", classes="pa-3"):
-                                        html.Div(
-                                            "Figure Options",
-                                            classes="text-caption font-weight-bold mb-2",
-                                        )
-                                        v3.VSwitch(
-                                            model_value=(
-                                                f"{fig_opts_key}['{fig_key}'].show_grid",
-                                            ),
-                                            update_modelValue=(
-                                                self.update_stats_figure_option,
-                                                f"['{prefix}', '{fig_key}', 'show_grid', $event]",
-                                            ),
-                                            label="Show Grid",
-                                            color="primary",
-                                            density="compact",
-                                            hide_details=True,
-                                        )
-                                        v3.VSwitch(
-                                            model_value=(
-                                                f"{fig_opts_key}['{fig_key}'].show_legend",
-                                            ),
-                                            update_modelValue=(
-                                                self.update_stats_figure_option,
-                                                f"['{prefix}', '{fig_key}', 'show_legend', $event]",
-                                            ),
-                                            label="Show Legend",
-                                            color="primary",
-                                            density="compact",
-                                            hide_details=True,
-                                        )
-                                        v3.VSwitch(
-                                            model_value=(
-                                                f"{fig_opts_key}['{fig_key}'].{special_opt}",
-                                            ),
-                                            update_modelValue=(
-                                                self.update_stats_figure_option,
-                                                f"['{prefix}', '{fig_key}', '{special_opt}', $event]",
-                                            ),
-                                            label=special_label,
-                                            color="primary",
-                                            density="compact",
-                                            hide_details=True,
-                                        )
-                                        v3.VSelect(
-                                            model_value=(
-                                                f"{fig_opts_key}['{fig_key}'].dpi",
-                                            ),
-                                            update_modelValue=(
-                                                self.update_stats_figure_option,
-                                                f"['{prefix}', '{fig_key}', 'dpi', $event]",
-                                            ),
-                                            items=([100, 130, 200, 300],),
-                                            label="Resolution (DPI)",
-                                            variant="outlined",
-                                            density="compact",
-                                            hide_details=True,
-                                            classes="mt-2",
-                                        )
 
-                        with html.Div(v_if=f"{mode_expr} === 'maximised'"):
-                            v3.VDivider()
-                            with v3.VCardText(
-                                classes="pa-2 d-flex justify-center bg-white"
+                        with html.Div(classes="d-flex align-center ga-1 flex-shrink-0"):
+                            v3.VBtn(
+                                icon="mdi-fullscreen",
+                                size="small",
+                                variant="text",
+                                title="Maximise figure",
+                                click=f"{popout_key} = true",
+                            )
+                            for fig_key, _, _, special_opt, special_label in plot_specs:
+                                with html.Div(
+                                    v_if=f"{active_fig_key} === '{fig_key}'",
+                                    classes="d-flex align-center ga-1",
+                                ):
+                                    with v3.VMenu(location="bottom end"):
+                                        with v3.Template(v_slot_activator="{ props }"):
+                                            v3.VBtn(
+                                                icon="mdi-download-outline",
+                                                size="small",
+                                                variant="text",
+                                                title="Download Figure",
+                                                v_bind="props",
+                                            )
+                                        with v3.VList(density="compact"):
+                                            for dl_label, dl_fmt, dl_mime in (
+                                                ("Download PNG", "png", "image/png"),
+                                                ("Download PDF", "pdf", "application/pdf"),
+                                                ("Download SVG", "svg", "image/svg+xml"),
+                                            ):
+                                                v3.VListItem(
+                                                    title=dl_label,
+                                                    prepend_icon="mdi-file-download-outline",
+                                                    click=(
+                                                        f"utils.download({fname_prefix_js} + '_{fig_key}.{dl_fmt}', "
+                                                        f"trigger('{fig_trigger_name}', ['{fig_key}', '{dl_fmt}']), '{dl_mime}')"
+                                                    ),
+                                                )
+                                    with v3.VMenu(
+                                        location="bottom end",
+                                        close_on_content_click=False,
+                                    ):
+                                        with v3.Template(v_slot_activator="{ props }"):
+                                            v3.VBtn(
+                                                icon="mdi-tune-variant",
+                                                size="small",
+                                                variant="text",
+                                                title="Figure Options",
+                                                v_bind="props",
+                                            )
+                                        with v3.VCard(min_width="230", classes="pa-3"):
+                                            html.Div(
+                                                "Figure Options",
+                                                classes="text-caption font-weight-bold mb-2",
+                                            )
+                                            v3.VSwitch(
+                                                model_value=(
+                                                    f"{fig_opts_key}['{fig_key}'].show_grid",
+                                                ),
+                                                update_modelValue=(
+                                                    self.update_stats_figure_option,
+                                                    f"['{prefix}', '{fig_key}', 'show_grid', $event]",
+                                                ),
+                                                label="Show Grid",
+                                                color="primary",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                            v3.VSwitch(
+                                                model_value=(
+                                                    f"{fig_opts_key}['{fig_key}'].show_legend",
+                                                ),
+                                                update_modelValue=(
+                                                    self.update_stats_figure_option,
+                                                    f"['{prefix}', '{fig_key}', 'show_legend', $event]",
+                                                ),
+                                                label="Show Legend",
+                                                color="primary",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                            v3.VSwitch(
+                                                model_value=(
+                                                    f"{fig_opts_key}['{fig_key}'].{special_opt}",
+                                                ),
+                                                update_modelValue=(
+                                                    self.update_stats_figure_option,
+                                                    f"['{prefix}', '{fig_key}', '{special_opt}', $event]",
+                                                ),
+                                                label=special_label,
+                                                color="primary",
+                                                density="compact",
+                                                hide_details=True,
+                                            )
+                                            v3.VSelect(
+                                                model_value=(
+                                                    f"{fig_opts_key}['{fig_key}'].dpi",
+                                                ),
+                                                update_modelValue=(
+                                                    self.update_stats_figure_option,
+                                                    f"['{prefix}', '{fig_key}', 'dpi', $event]",
+                                                ),
+                                                items=([100, 130, 200, 300],),
+                                                label="Resolution (DPI)",
+                                                variant="outlined",
+                                                density="compact",
+                                                hide_details=True,
+                                                classes="mt-2",
+                                            )
+
+                    v3.VDivider()
+                    # Directly display the active figure image without extra collapsing
+                    with html.Div(
+                        classes="pa-4 d-flex align-center justify-center flex-grow-1"
+                    ):
+                        for fig_key, _, _, _, _ in plot_specs:
+                            src_key = f"{plots_key}.{fig_key}"
+                            with html.Div(
+                                v_if=f"{active_fig_key} === '{fig_key}' && {src_key}",
+                                classes="rounded-lg pa-2 d-inline-flex justify-center",
+                                style="background-color: #ffffff; max-width: 100%; cursor: zoom-in;",
+                                title="Click to pop out figure",
+                                click=f"{popout_key} = true",
                             ):
                                 html.Img(
                                     src=(src_key,),
-                                    style="max-width: 100%; max-height: 760px; height: auto; object-fit: contain;",
+                                    style="max-width: 100%; max-height: 460px; width: auto; height: auto; object-fit: contain;",
                                 )
 
-        # Selected Cell detailed metadata / solver card
-        if show_cell_summary_card:
-            with html.Div(v_if=f"{scope_key} === 'cell'"):
-                self._build_metrics_card(
-                    metrics_key=metrics_key,
-                    has_solver_key=has_solver_key,
-                )
+            if show_cell_summary_card:
+                with v3.VCol(
+                    v_if=f"{scope_key} === 'cell'",
+                    cols="12",
+                    lg=(f"({has_plots_expr}) ? 5 : 12",),
+                ):
+                    self._build_metrics_card(
+                        metrics_key=metrics_key,
+                        has_solver_key=has_solver_key,
+                        fill_height=True,
+                    )
+
+        # Pop-out dialog for enlarged view of the active figure
+        with v3.VDialog(v_model=(popout_key, False), max_width="1100"):
+            with v3.VCard(classes="kanam-surface"):
+                with html.Div(
+                    classes="py-2 px-4 d-flex align-center justify-space-between ga-2"
+                ):
+                    with html.Div(
+                        classes="d-flex align-center ga-2 text-truncate",
+                        style="min-width: 0;",
+                    ):
+                        html.Span(
+                            "{{ " + f"{titles_key}[{active_fig_key}] || ''" + " }}",
+                            classes="text-subtitle-2 font-weight-bold text-truncate",
+                        )
+                        for fig_key, _, badge_expr, _, _ in plot_specs:
+                            v3.VChip(
+                                "{{ " + badge_expr + " }}",
+                                v_if=f"{active_fig_key} === '{fig_key}' && {badge_expr}",
+                                size="x-small",
+                                variant="tonal",
+                                color="primary",
+                            )
+                    with html.Div(classes="d-flex align-center ga-1 flex-shrink-0"):
+                        with v3.VMenu(location="bottom end"):
+                            with v3.Template(v_slot_activator="{ props }"):
+                                v3.VBtn(
+                                    "Download",
+                                    size="small",
+                                    variant="text",
+                                    prepend_icon="mdi-download-outline",
+                                    append_icon="mdi-chevron-down",
+                                    v_bind="props",
+                                )
+                            with v3.VList(density="compact"):
+                                for dl_label, dl_fmt, dl_mime in (
+                                    ("Download PNG", "png", "image/png"),
+                                    ("Download PDF", "pdf", "application/pdf"),
+                                    ("Download SVG", "svg", "image/svg+xml"),
+                                ):
+                                    v3.VListItem(
+                                        title=dl_label,
+                                        prepend_icon="mdi-file-download-outline",
+                                        click=(
+                                            f"utils.download({fname_prefix_js} + '_' + {active_fig_key} + '.{dl_fmt}', "
+                                            f"trigger('{fig_trigger_name}', [{active_fig_key}, '{dl_fmt}']), '{dl_mime}')"
+                                        ),
+                                    )
+                        v3.VBtn(
+                            icon="mdi-close",
+                            size="small",
+                            variant="text",
+                            title="Close",
+                            click=f"{popout_key} = false",
+                        )
+                v3.VDivider()
+                with html.Div(classes="pa-4 d-flex justify-center"):
+                    with html.Div(
+                        classes="rounded-lg pa-2 d-inline-flex justify-center",
+                        style="background-color: #ffffff; max-width: 100%;",
+                    ):
+                        html.Img(
+                            src=(f"{plots_key}[{active_fig_key}]",),
+                            style="max-width: 100%; max-height: 78vh; width: auto; height: auto; object-fit: contain;",
+                        )
 
         # Combined Mode: Per-Cell Breakdown Table
         with v3.VCard(
             v_if=f"{scope_key} === 'combined' && {per_cell_key}.length > 0",
             variant="outlined",
-            classes="mb-3",
+            classes="mb-3 kanam-surface",
         ):
             v3.VCardTitle(
                 "Per-Cell Statistical Breakdown",
-                classes="text-subtitle-1 font-weight-bold",
+                classes="text-subtitle-2 font-weight-bold py-2 px-4",
             )
+            v3.VDivider()
             with v3.VCardText(classes="pa-0"):
                 with v3.VTable(density="compact"):
                     with html.Thead():
