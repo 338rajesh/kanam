@@ -24,6 +24,7 @@ import logging
 import math
 import os
 import socket
+import sys
 import threading
 import time
 from collections.abc import Sequence
@@ -4751,6 +4752,46 @@ def _find_available_port(
         return int(sock.getsockname()[1])
 
 
+def _parse_explicit_host(argv: Sequence[str] | None = None) -> str | None:
+    """Return the explicit ``--host`` CLI argument if supplied, else ``None``."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    explicit: str | None = None
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            break
+        if tok == "--host" and i + 1 < len(args):
+            explicit = args[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--host="):
+            explicit = tok.split("=", 1)[1]
+        i += 1
+    return explicit
+
+
+def _resolve_bind_host(
+    server: Any,
+    *,
+    host: str | None = None,
+    argv: Sequence[str] | None = None,
+) -> str:
+    """Resolve effective bind host without letting TRAME_DEFAULT_HOST clobber explicit --host."""
+    if host is not None:
+        return host
+    explicit = _parse_explicit_host(argv=argv)
+    if explicit is not None:
+        return explicit
+    options, _ = server.cli.parse_known_args(
+        args=list(argv) if argv is not None else None
+    )
+    opt_host = getattr(options, "host", "localhost")
+    if opt_host == "localhost":
+        return os.environ.get("TRAME_DEFAULT_HOST", "localhost")
+    return str(opt_host)
+
+
 def _resolve_listen_port(
     server: Any,
     *,
@@ -4765,11 +4806,7 @@ def _resolve_listen_port(
     port is free (or ``0``), and falls back to the next open port if busy.
     """
     options, _ = server.cli.parse_known_args(args=list(argv) if argv is not None else None)
-    eff_host = host or (
-        os.environ.get("TRAME_DEFAULT_HOST", "localhost")
-        if getattr(options, "host", "localhost") == "localhost"
-        else options.host
-    )
+    eff_host = _resolve_bind_host(server, host=host, argv=argv)
     requested = int(port) if port is not None else int(getattr(options, "port", 8080))
     if requested == 0:
         return 0
@@ -4781,6 +4818,49 @@ def _resolve_listen_port(
         f"using available port {fallback} instead."
     )
     return fallback
+
+
+def _print_connection_info(server: Any) -> None:
+    """Print browser-ready connection URLs (avoiding unclickable 0.0.0.0 links)."""
+    options = getattr(server, "server_options", None)
+    raw_host = (
+        getattr(options, "host", "localhost")
+        if options is not None
+        else "localhost"
+    )
+    port = getattr(server, "port", 8080)
+    public_host = os.environ.get("KANAM_PUBLIC_HOST", "").strip()
+    public_port = os.environ.get("KANAM_PUBLIC_PORT", "").strip() or str(port)
+    in_docker = os.environ.get("KANAM_DOCKER") == "1" or os.path.exists("/.dockerenv")
+    is_wildcard = raw_host in ("0.0.0.0", "::", "")
+
+    print("\nApp running at:")
+    if public_host:
+        print(f" - Local:   http://{public_host}:{public_port}/")
+        print(f"   (Container listening on {raw_host or '0.0.0.0'}:{port})")
+    elif is_wildcard:
+        print(f" - Local:   http://127.0.0.1:{public_port}/")
+        print(f" - Local:   http://localhost:{public_port}/")
+        try:
+            host_ip = socket.gethostbyname(socket.gethostname())
+            if (
+                host_ip
+                and not host_ip.startswith("127.")
+                and host_ip != "0.0.0.0"
+            ):
+                print(f" - Network: http://{host_ip}:{port}/")
+        except OSError:
+            pass
+        print(f"   (Listening on all interfaces: {raw_host or '0.0.0.0'}:{port})")
+    else:
+        print(f" - Local:   http://{raw_host}:{public_port}/")
+        if in_docker and raw_host in ("127.0.0.1", "localhost"):
+            print(
+                "   Note: Binding to loopback inside a container only works with "
+                "'--network host'. For '-p 8080:8080', omit '--host' "
+                "(and use '-p 127.0.0.1:8080:8080' on the host instead)."
+            )
+    print(flush=True)
 
 
 def main(**kwargs: Any) -> None:
@@ -4798,13 +4878,34 @@ def main(**kwargs: Any) -> None:
     """
     app = create_app()
     start_kwargs = dict(kwargs)
+    resolved_host = _resolve_bind_host(
+        app.server,
+        host=start_kwargs.get("host"),
+    )
+    start_kwargs["host"] = resolved_host
+
     if "port" not in start_kwargs or start_kwargs["port"] is not None:
         resolved_port = _resolve_listen_port(
             app.server,
             port=start_kwargs.get("port"),
-            host=start_kwargs.get("host"),
+            host=resolved_host,
         )
         if resolved_port != 0 or "port" in start_kwargs:
             start_kwargs["port"] = resolved_port
+
+    show_info = start_kwargs.pop("show_connection_info", True)
+    reverse_url = getattr(
+        app.server.cli.parse_known_args()[0], "reverse_url", None
+    )
+    if (
+        show_info
+        and not reverse_url
+        and start_kwargs.get("exec_mode", "main") != "task"
+    ):
+        app.server.controller.on_server_ready.add(
+            lambda **_: _print_connection_info(app.server)
+        )
+    start_kwargs["show_connection_info"] = False
+
     print("Starting Kanam Studio (keep this terminal open, press Ctrl+C to stop)...")
     app.server.start(**start_kwargs)

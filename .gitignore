@@ -6,3 +6,5 @@ docs/_build/
 .pytest_cache/
 coverage.xml
 .coverage
+scratch
+.scratch

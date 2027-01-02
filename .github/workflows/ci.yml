@@ -96,3 +96,146 @@ jobs:
           powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir $Dest -Upgrade -Yes
           powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir $Dest -Uninstall -Yes
           if (Test-Path $Dest) { throw "Install directory was not removed on uninstall." }
+
+  docker:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker core image (CLI-only smoke test)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: core
+          load: true
+          tags: kanam-core:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test core CLI image
+        run: |
+          set -euo pipefail
+          docker run --rm kanam-core:ci --help > /dev/null
+          docker run --rm kanam-core:ci kanam --help > /dev/null
+          docker run --rm kanam-core:ci generate --help > /dev/null
+
+          TMP_WS="$(mktemp -d)"
+          trap 'rm -rf "${TMP_WS}"' EXIT
+
+          docker run --rm -i --user "$(id -u):$(id -g)" -v "${TMP_WS}:/workspace" kanam-core:ci python - <<'PY'
+          from pathlib import Path
+          from kanam.main import generate_cell_2d, generate_cell_3d
+
+          out2d = Path("/workspace/out2d")
+          cfg2d = {
+              "num_cells": 1,
+              "metadata": {"title": "docker-core-smoke", "rng_seed": 1, "log_level": "warning"},
+              "domain": {"shape": "rectangle", "bounds": {"x_min": 0.0, "y_min": 0.0, "x_max": 10.0, "y_max": 10.0}},
+              "shapes": [{"name": "Circle", "volume_fraction": 0.1, "params": {"radius": 0.8}}],
+              "packing": {"periodicity": True, "min_gap_ratio": 0.05, "proj_buffer_ratio": 2.0, "adjust_bounds_to_exact_vf": False},
+              "solver": {"init_method": "uniform", "optimiser": {"name": "nmspg", "max_iter": 20}},
+              "export": {"output_dir": str(out2d), "formats": ["png", "json"], "background": 0, "facecolor": 255, "image_dimensions": [64, 64], "dpi": 72},
+          }
+          cells2d = generate_cell_2d(cfg2d)
+          assert len(cells2d) == 1
+          assert (out2d / "final_0.png").is_file()
+          assert (out2d / "final_0.json").is_file()
+
+          out3d = Path("/workspace/out3d")
+          cfg3d = {
+              "num_cells": 1,
+              "metadata": {"title": "docker-core-smoke-3d", "rng_seed": 2, "log_level": "warning"},
+              "domain": {"shape": "cuboid", "bounds": {"x_min": 0.0, "y_min": 0.0, "z_min": 0.0, "x_max": 8.0, "y_max": 8.0, "z_max": 8.0}},
+              "shapes": [{"name": "Sphere", "volume_fraction": 0.08, "params": {"radius": 0.8}}],
+              "packing": {"periodicity": True, "min_gap_ratio": 0.05, "proj_buffer_ratio": 2.0, "adjust_bounds_to_exact_vf": False},
+              "solver": {"init_method": "uniform", "optimiser": {"name": "nmspg", "max_iter": 20}},
+              "export": {"output_dir": str(out3d), "formats": ["json", "yaml"], "background": 0, "facecolor": 255, "image_dimensions": [64, 64], "dpi": 72},
+          }
+          cells3d = generate_cell_3d(cfg3d)
+          assert len(cells3d) == 1
+          assert (out3d / "final_0.json").is_file()
+          assert (out3d / "final_0.yaml").is_file()
+          print("Core CLI 2D + 3D data-export smoke check passed.")
+          PY
+
+      - name: Build Docker UI image (full smoke test)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ui
+          load: true
+          tags: kanam:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test CLI, subcommand routing, and 2D/3D headless rendering
+        run: |
+          set -euo pipefail
+          docker run --rm kanam:ci kanam --help > /dev/null
+          docker run --rm kanam:ci kanam-ui --help > /dev/null
+          docker run --rm kanam:ci generate --help > /dev/null
+
+          TMP_WS="$(mktemp -d)"
+          trap 'rm -rf "${TMP_WS}"' EXIT
+
+          docker run --rm -i --user "$(id -u):$(id -g)" -v "${TMP_WS}:/workspace" kanam:ci python - <<'PY'
+          from pathlib import Path
+          from kanam.main import generate_cell_2d, generate_cell_3d
+
+          out2d = Path("/workspace/out2d")
+          cfg2d = {
+              "num_cells": 1,
+              "metadata": {"title": "docker-smoke-2d", "rng_seed": 1, "log_level": "warning"},
+              "domain": {"shape": "rectangle", "bounds": {"x_min": 0.0, "y_min": 0.0, "x_max": 10.0, "y_max": 10.0}},
+              "shapes": [{"name": "Circle", "volume_fraction": 0.1, "params": {"radius": 0.8}}],
+              "packing": {"periodicity": True, "min_gap_ratio": 0.05, "proj_buffer_ratio": 2.0, "adjust_bounds_to_exact_vf": False},
+              "solver": {"init_method": "uniform", "optimiser": {"name": "nmspg", "max_iter": 20}},
+              "export": {"output_dir": str(out2d), "formats": ["png", "json"], "background": 0, "facecolor": 255, "image_dimensions": [64, 64], "dpi": 72},
+          }
+          cells2d = generate_cell_2d(cfg2d)
+          assert len(cells2d) == 1
+          assert (out2d / "final_0.png").is_file()
+          assert (out2d / "final_0.json").is_file()
+
+          out3d = Path("/workspace/out3d")
+          cfg3d = {
+              "num_cells": 1,
+              "metadata": {"title": "docker-smoke-3d", "rng_seed": 2, "log_level": "warning"},
+              "domain": {"shape": "cuboid", "bounds": {"x_min": 0.0, "y_min": 0.0, "z_min": 0.0, "x_max": 8.0, "y_max": 8.0, "z_max": 8.0}},
+              "shapes": [{"name": "Sphere", "volume_fraction": 0.08, "params": {"radius": 0.8}}],
+              "packing": {"periodicity": True, "min_gap_ratio": 0.05, "proj_buffer_ratio": 2.0, "adjust_bounds_to_exact_vf": False},
+              "solver": {"init_method": "uniform", "optimiser": {"name": "nmspg", "max_iter": 20}},
+              "export": {"output_dir": str(out3d), "formats": ["png", "vtu"], "background": 0, "facecolor": 255, "image_dimensions": [64, 64], "dpi": 72},
+          }
+          cells3d = generate_cell_3d(cfg3d)
+          assert len(cells3d) == 1
+          assert (out3d / "final_0.png").is_file()
+          assert (out3d / "final_0.vtu").is_file()
+          print("2D + 3D headless container smoke check passed.")
+          PY
+
+      - name: Smoke test kanam-ui server startup and health endpoint
+        run: |
+          set -euo pipefail
+          CID="$(docker run -d -p 18080:8080 kanam:ci)"
+          cleanup() {
+            docker rm -f "${CID}" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/ >/dev/null; then
+              echo "kanam-ui responded on port 18080"
+              exit 0
+            fi
+            sleep 1
+          done
+
+          echo "kanam-ui did not become ready in time; container logs:"
+          docker logs "${CID}"
+          exit 1

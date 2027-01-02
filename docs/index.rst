@@ -108,6 +108,21 @@ macOS, and ``Launch-Kanam-UI.bat`` on Windows).
    # Uninstall:
    powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio" -Uninstall
 
+Docker Containers (Zero Local Dependencies)
+-------------------------------------------
+
+Run Kanam via pre-built multi-architecture Docker images (``kanam`` for the full web studio + 3D PyVista rendering, or ``kanam-core`` for lightweight CLI generation):
+
+.. code-block:: bash
+
+   # Web Studio (open http://localhost:8080)
+   docker run --rm -p 8080:8080 -v "$PWD:/workspace" ghcr.io/338rajesh/kanam:latest
+
+   # Lightweight CLI generation
+   docker run --rm -v "$PWD:/workspace" ghcr.io/338rajesh/kanam-core:latest generate config.yaml
+
+See :doc:`docker` for full Docker usage, local builds, and troubleshooting.
+
 Installing from Source
 ----------------------
 
@@ -275,6 +290,7 @@ Documentation Contents
    :maxdepth: 2
    :caption: User Guide & References
 
+   docker
    config_reference
    cli_reference
    api_reference

@@ -12,6 +12,31 @@ A high-performance Python package for generating 2D and 3D Representative Volume
 
 ---
 
+## Table of Contents
+
+- [Installation](#installation)
+  - [Standard Python Installation (`pip` or `uv`)](#standard-python-installation-pip-or-uv)
+  - [Guided Standalone Installer (No Python Setup Required)](#guided-standalone-installer-no-python-setup-required)
+  - [Docker (CLI & Web Studio, Zero Local Dependencies)](#docker-cli--web-studio-zero-local-dependencies)
+  - [Developer Installation (From Source)](#developer-installation-from-source)
+- [Quick Start](#quick-start)
+  - [1. Command-Line Interface (CLI)](#1-command-line-interface-cli)
+  - [2. Python API](#2-python-api)
+- [Key Features](#key-features)
+- [Configuration File Structure](#configuration-file-structure)
+- [User-Defined Custom Shapes](#user-defined-custom-shapes)
+  - [1. Defining a Custom Shape](#1-defining-a-custom-shape)
+  - [2. Specifying in `config.yaml` or CLI](#2-specifying-in-configyaml-or-cli)
+- [Interactive Web Studio (`kanam-ui`)](#interactive-web-studio-kanam-ui)
+  - [UI Screenshots](#ui-screenshots)
+- [3D Spherical RVE Example](#3d-spherical-rve-example)
+- [Architecture](#architecture)
+- [Profiling & Performance Diagnostics](#profiling--performance-diagnostics)
+- [Testing](#testing)
+- [License](#license)
+
+---
+
 Sample generated **2D** cells with $65\%$ area fraction occupied by elliptical and circular inclusions:
 
 | Initial Random Cell | Optimized Non-Overlapping Cell |
@@ -85,9 +110,23 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -InstallDir "$HOME\kanam-studio" -Uninstall
 ```
 
+> Because everything lives inside the chosen directory, deleting that folder manually also removes the installation completely without affecting any system Python.
+
 </details>
 
-> Because everything lives inside the chosen directory, deleting that folder manually also removes the installation completely without affecting any system Python.
+### Docker (CLI & Web Studio, Zero Local Dependencies)
+
+Run Kanam without installing Python 3.14, `uv`, VTK, or OpenGL locally using the full image (`ghcr.io/338rajesh/kanam:latest`) or the lightweight CLI-only image (`ghcr.io/338rajesh/kanam-core:latest`):
+
+```bash
+# Launch the web studio (open http://localhost:8080)
+docker run --rm -p 8080:8080 -v "$PWD:/workspace" ghcr.io/338rajesh/kanam:latest
+
+# Lightweight 2D/3D CLI generation (data & 2D exports)
+docker run --rm -v "$PWD:/workspace" ghcr.io/338rajesh/kanam-core:latest generate config.yaml
+```
+
+See the [Docker Guide](https://kanam.readthedocs.io/en/latest/docker.html) for local builds, 3D mesh exports, custom ports, and troubleshooting.
 
 ### Developer Installation (From Source)
 

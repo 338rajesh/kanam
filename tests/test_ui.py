@@ -454,6 +454,61 @@ def test_ui_port_resolution_fallback_and_installer_help():
         assert "--from-repo" in res.stdout
 
 
+def test_print_connection_info_avoids_wildcard_urls(capsys, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from trame.app import get_server
+
+    from kanam.ui.app import (
+        _parse_explicit_host,
+        _print_connection_info,
+        _resolve_bind_host,
+    )
+
+    monkeypatch.delenv("KANAM_PUBLIC_HOST", raising=False)
+    monkeypatch.delenv("KANAM_PUBLIC_PORT", raising=False)
+    monkeypatch.delenv("KANAM_DOCKER", raising=False)
+
+    wildcard_srv = SimpleNamespace(
+        port=8080,
+        server_options=SimpleNamespace(host="0.0.0.0"),
+    )
+    _print_connection_info(wildcard_srv)
+    out = capsys.readouterr().out
+    assert "http://127.0.0.1:8080/" in out
+    assert "http://localhost:8080/" in out
+    assert "http://0.0.0.0:8080/" not in out
+
+    explicit_srv = SimpleNamespace(
+        port=9090,
+        server_options=SimpleNamespace(host="127.0.0.1"),
+    )
+    _print_connection_info(explicit_srv)
+    out2 = capsys.readouterr().out
+    assert "http://127.0.0.1:9090/" in out2
+
+    # KANAM_PUBLIC_HOST / KANAM_PUBLIC_PORT override advertised URL
+    monkeypatch.setenv("KANAM_PUBLIC_HOST", "127.0.0.1")
+    monkeypatch.setenv("KANAM_PUBLIC_PORT", "9090")
+    _print_connection_info(wildcard_srv)
+    out3 = capsys.readouterr().out
+    assert "http://127.0.0.1:9090/" in out3
+    assert "0.0.0.0:8080" in out3
+
+    # Explicit --host localhost is never clobbered by TRAME_DEFAULT_HOST
+    monkeypatch.setenv("TRAME_DEFAULT_HOST", "0.0.0.0")
+    srv = get_server(name="test_host_resolve", client_type="vue3")
+    assert _parse_explicit_host(["--host", "localhost"]) == "localhost"
+    assert _parse_explicit_host(["--host=127.0.0.1"]) == "127.0.0.1"
+    assert _parse_explicit_host(["--port", "8080"]) is None
+    assert _resolve_bind_host(srv, argv=["--host", "localhost"]) == "localhost"
+    assert _resolve_bind_host(srv, argv=["--port", "8080"]) == "0.0.0.0"
+    monkeypatch.setattr(sys, "argv", ["kanam-ui", "--host", "localhost"])
+    assert _parse_explicit_host() == "localhost"
+    assert _resolve_bind_host(srv) == "localhost"
+
+
 def test_ui_matrix_and_trim_controls(tmp_path):
     pv = pytest.importorskip("pyvista")
     pytest.importorskip("trame")

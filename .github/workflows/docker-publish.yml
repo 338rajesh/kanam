@@ -1,0 +1,142 @@
+name: Publish Docker Image
+
+on:
+  push:
+    tags:
+      - "v[0-9]*.[0-9]*.[0-9]*"
+
+jobs:
+  docker-publish:
+    name: Build and publish multi-arch Docker image (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: ui
+            image_suffix: ""
+          - target: core
+            image_suffix: "-core"
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches pyproject.toml version
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, tomllib
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?", tag):
+              sys.exit(f"Invalid release tag format '{tag}' (expected e.g. 'v0.1.0').")
+
+          with open("pyproject.toml", "rb") as f:
+              pkg_version = tomllib.load(f)["project"]["version"]
+
+          tag_version = tag.removeprefix("v")
+          if tag_version != pkg_version:
+              sys.exit(
+                  f"Tag version '{tag_version}' does not match pyproject.toml version '{pkg_version}'."
+              )
+          print(f"Verified tag '{tag}' matches pyproject.toml version '{pkg_version}'.")
+          PY
+
+      - name: Resolve lowercase image repository name
+        id: repo
+        shell: bash
+        env:
+          IMAGE_SUFFIX: ${{ matrix.image_suffix }}
+        run: |
+          BASE_REPO="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=ghcr.io/${BASE_REPO}${IMAGE_SUFFIX}" >> "${GITHUB_OUTPUT}"
+          echo "hub_name=$(basename "${BASE_REPO}")${IMAGE_SUFFIX}" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata (tags and OCI labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.repo.outputs.image }}
+          tags: |
+            type=semver,pattern=v{{version}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') && !contains(github.ref_name, 'a') && !contains(github.ref_name, 'b') && !contains(github.ref_name, 'rc') }}
+
+      - name: Build and push multi-arch Docker image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
+
+      - name: Attest image build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.repo.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Check Docker Hub credentials
+        id: dockerhub_check
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Log in to Docker Hub (optional)
+        if: steps.dockerhub_check.outputs.enabled == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Mirror multi-arch manifest to Docker Hub (optional)
+        if: steps.dockerhub_check.outputs.enabled == 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_NAME: ${{ steps.repo.outputs.hub_name }}
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          SRC_REF="$(printf '%s\n' "${META_TAGS}" | head -n 1)"
+          DEST_ARGS=""
+          while IFS= read -r tag_ref; do
+            [ -n "${tag_ref}" ] || continue
+            tag_name="${tag_ref##*:}"
+            DEST_ARGS="${DEST_ARGS} -t ${DOCKERHUB_USERNAME}/${HUB_NAME}:${tag_name}"
+          done <<< "${META_TAGS}"
+          # shellcheck disable=SC2086
+          docker buildx imagetools create ${DEST_ARGS} "${SRC_REF}"
