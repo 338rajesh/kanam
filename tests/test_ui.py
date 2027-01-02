@@ -711,7 +711,9 @@ def test_ui_batch_export_tab_inspect_preview_and_run(tmp_path):
 
     server = get_server(name="test_ui_export_tab", client_type="vue3")
     app = create_app(server=server)
-    assert "Batch Export" in app.ui.html
+    assert "Generator" in app.ui.html
+    assert "Inspector" in app.ui.html
+    assert "Exporter" in app.ui.html
     assert "Equivalent CLI Command" in app.ui.html
 
     # 1) Unpack .npz -> PNGs
@@ -791,8 +793,9 @@ def test_ui_statistics_metrics_tabs_single_and_combined():
     assert "html-error" not in html_str
     assert "studio_subtab" in html_str
     assert "inspector_subtab" in html_str
-    assert "Voronoi Spatial Homogeneity" in html_str
-    assert "Radial Distribution Function G(r)" in html_str
+    plot_titles = {item["title"] for item in app.state.studio_stats_plot_items}
+    assert "Voronoi Spatial Homogeneity" in plot_titles
+    assert "Radial Distribution Function G(r)" in plot_titles
 
     # 1) Generate Studio: 2-cell multiphase preset -> Selected Cell & Combined metrics
     app.load_preset("periodic_multiphase", go_to_studio=True)
@@ -955,50 +958,42 @@ def test_ui_metrics_per_figure_collapse_maximise_download_and_options():
     pytest.importorskip("trame_vuetify")
     from trame.app import get_server
 
-    from kanam.stats import STAT_PLOT_KEYS
     from kanam.ui.app import create_app
 
     server = get_server(name="test_metrics_fig_controls", client_type="vue3")
     app = create_app(server=server)
 
-    # All metrics panels default every figure to minimised state
+    # All metrics panels default to showing voronoi and closed popout dialog
     for prefix in ("studio", "inspector", "batch"):
-        modes = app.state[f"{prefix}_stats_fig_mode"]
-        assert set(modes.keys()) == set(STAT_PLOT_KEYS)
-        assert all(v == "minimised" for v in modes.values())
+        assert app.state[f"{prefix}_stats_active_fig"] == "voronoi"
+        assert app.state[f"{prefix}_stats_popout"] is False
 
     html_str = app.ui.html
-    assert "Maximise All" in html_str
-    assert "Minimise All" in html_str
-    assert "Expand All" not in html_str
+    assert "Maximise All" not in html_str
+    assert "Minimise All" not in html_str
+    assert "Minimise figure" not in html_str
+    assert "Diagnostic Plot" in html_str
+    assert "Export Cell" in html_str
+    assert "Export Metrics" in html_str
+    assert "Maximise figure" in html_str
     assert "Figure Options" in html_str
     assert "Download SVG" in html_str
+    # Diagnostic Plot and Cell Summary live side-by-side inside the two-column row
+    assert html_str.index("Diagnostic Plot") < html_str.index("Cell Summary")
 
     app.load_preset("periodic_multiphase", go_to_studio=True)
     app.preview_initial()
     app.state.studio_subtab = "metrics"
     app.refresh_studio_statistics()
 
-    # Still minimised by default even after computing stats
-    assert app.state.studio_stats_fig_mode["voronoi"] == "minimised"
+    # Selecting another figure via the dropdown updates active figure state
+    app.select_stats_figure("studio", "nnd")
+    assert app.state.studio_stats_active_fig == "nnd"
 
-    # Toggle minimised <-> maximised in place
-    app.toggle_stats_figure("studio", "voronoi", "maximise")
-    assert app.state.studio_stats_fig_mode["voronoi"] == "maximised"
-    app.toggle_stats_figure("studio", "voronoi", "maximise")
-    assert app.state.studio_stats_fig_mode["voronoi"] == "minimised"
-
-    # Maximise All / Minimise All
-    app.set_all_stats_figures_mode("studio", "maximised")
-    assert all(v == "maximised" for v in app.state.studio_stats_fig_mode.values())
-    app.set_all_stats_figures_mode("studio", "minimised")
-    assert all(v == "minimised" for v in app.state.studio_stats_fig_mode.values())
-
-    # Changing a per-figure option re-renders that figure and auto-maximises it from minimised
+    # Changing a per-figure option re-renders that figure in place
     old_nnd_url = app.state.studio_stats_plots["nnd"]
     app.update_stats_figure_option("studio", "nnd", "show_nnd2", False)
     assert app.state.studio_stats_fig_opts["nnd"]["show_nnd2"] is False
-    assert app.state.studio_stats_fig_mode["nnd"] == "maximised"
     assert app.state.studio_stats_plots["nnd"] != old_nnd_url
 
     app.update_stats_figure_option("studio", "voronoi", "show_particles", False)
@@ -1062,7 +1057,7 @@ def test_ui_batch_statistics_jsonl_and_inspector_local_path(tmp_path):
     assert app.state.batch_cell_count == 3
     assert app.state.batch_stats_summary["scope"] == "combined"
     assert len(app.state.batch_stats_per_cell) == 3
-    assert all(v == "minimised" for v in app.state.batch_stats_fig_mode.values())
+    assert app.state.batch_stats_active_fig == "voronoi"
 
     # Export combined and individual figure reports from Batch Statistics
     b_json = json.loads(app.export_batch_stats("json").decode("utf-8"))
@@ -1106,3 +1101,161 @@ def test_ui_batch_statistics_jsonl_and_inspector_local_path(tmp_path):
     assert app2.state.has_inspector_cell is True
     assert app2.state.inspector_cell_count == 3
     assert app2.state.inspector_file_path == str(jsonl_path)
+
+
+def test_config_form_roundtrip_and_custom_shape_discovery():
+    from pathlib import Path
+
+    from kanam.ui.config_form import (
+        discover_shape_param_specs,
+        form_to_yaml_text,
+        yaml_text_to_form,
+    )
+
+    # Roundtrip all built-in presets through cfg_form -> YAML -> validate
+    for preset_id, preset in PRESETS.items():
+        form = yaml_text_to_form(preset.yaml_text)
+        res = validate_yaml_text(
+            form_to_yaml_text(form),
+            custom_shape_filename=preset.custom_shape_filename,
+            custom_shape_code=preset.custom_shape_code,
+        )
+        assert res.valid, f"{preset_id} failed roundtrip: {res.message}"
+
+    # Demo config (uses max_iter, num_workers, bundle, color_mode, etc.)
+    demo_yaml = (Path(__file__).resolve().parents[1] / "demo" / "config.yaml").read_text(
+        encoding="utf-8"
+    )
+    demo_form = yaml_text_to_form(demo_yaml)
+    assert demo_form["num_cells"] == 2
+    assert demo_form["num_workers"] == 1
+    assert demo_form["solver"]["optimiser"]["iter_key"] == "max_iter"
+    assert demo_form["solver"]["optimiser"]["iter_max"] == 1000
+    assert demo_form["shapes"][1]["params"][2]["mode"] == "distribution"
+    assert demo_form["shapes"][1]["params"][2]["dist"] == "uniform"
+    assert validate_yaml_text(form_to_yaml_text(demo_form)).valid
+
+    # Custom CShape discovery (after loading via validate_yaml_text)
+    c_preset = PRESETS["custom_cshape"]
+    assert validate_yaml_text(
+        c_preset.yaml_text,
+        custom_shape_filename=c_preset.custom_shape_filename,
+        custom_shape_code=c_preset.custom_shape_code,
+    ).valid
+    c_params = discover_shape_param_specs("cshape", dim=2)
+    assert [p["key"] for p in c_params] == ["r_small", "r_curve", "c_theta"]
+
+
+def test_studio_widget_builder_and_yaml_sync():
+    import yaml
+
+    pytest.importorskip("trame")
+    pytest.importorskip("trame_vuetify")
+    from trame.app import get_server
+
+    from kanam.ui.app import create_app
+
+    server = get_server(name="test_studio_widgets", client_type="vue3")
+    app = create_app(server=server)
+    app.state.ready()
+    html_str = app.ui.html
+    assert "html-error" not in html_str
+    assert app.state.ui_theme == "dark"
+    assert app.state.active_page == "home"
+    assert ':theme="ui_theme"' in html_str
+    assert ':mandatory="false"' in html_str
+    assert "active_page === 'home' ? null : active_page" in html_str
+    assert "active_page = ($event || active_page)" in html_str
+    assert "if ($event)" not in html_str
+    assert "mdi-weather-night" in html_str
+    assert "mdi-weather-sunny" in html_str
+    assert "VAppBarNavIcon" not in html_str
+    assert "@click=\"active_page = 'home'\"" in html_str
+    assert "value=\"home\"" not in html_str
+    assert "2D Shapes:" not in html_str
+    assert "3D Shapes:" not in html_str
+    assert "Quick-Start Presets" not in html_str
+    assert html_str.index("2x2 Periodic Tile") < html_str.index("sf-viewport-canvas")
+    assert html_str.index("Download All (.zip)") < html_str.index("sf-viewport-canvas")
+    assert "Generate" in html_str
+    assert "Run Optimise" not in html_str
+    assert html_str.index("Preview Initial") < html_str.index("Custom / Select preset...")
+    assert "VAutocomplete" in html_str
+    assert "rayleigh" in str(app.state.cfg_param_type_options)
+    opt_values = [o["value"] for o in app.state.cfg_param_type_options]
+    assert opt_values[0] == "Constant"
+    assert opt_values.index("uniform") < opt_values.index("anglit")
+    assert "VChipGroup" not in html_str
+    assert "Diagnostic Plot" in html_str
+    assert "studio_stats_active_fig" in html_str
+    assert app.state.studio_config_mode == "form"
+    assert app.state.studio_config_tab == "shapes"
+    assert "studio_config_mode === 'form' ? 'YAML' : 'Widgets'" in html_str
+    for tab_label in ("Setup", "Shapes", "Solver", "Export"):
+        assert tab_label in html_str
+    assert "Add Phase" in html_str
+    assert "Volume Fraction" in html_str
+
+    # 1) Edit scalar, packing, solver, export fields via widget callbacks
+    app.update_config_field("num_cells", 2)
+    app.update_config_field("metadata.rng_seed", 11)
+    app.update_config_field("packing.periodicity", False)
+    app.update_config_field("solver.init_method", "lhs")
+    app.update_config_field("export.color_mode", "binary")
+    assert app.state.selected_preset is None
+    assert app.state.config_valid is True
+
+    parsed = yaml.safe_load(app.state.yaml_text)
+    assert parsed["num_cells"] == 2
+    assert parsed["metadata"]["rng_seed"] == 11
+    assert parsed["packing"]["periodicity"] is False
+    assert parsed["solver"]["init_method"] == "lhs"
+    assert parsed["export"]["color_mode"] == "binary"
+
+    # 2) Add second shape phase, switch type to Ellipse, toggle mode & edit params
+    app.add_shape_phase()
+    assert len(app.state.cfg_form["shapes"]) == 2
+    app.change_shape_type(1, "ellipse")
+    assert [p["key"] for p in app.state.cfg_form["shapes"][1]["params"]] == [
+        "semi_major_length",
+        "semi_minor_length",
+        "major_axis_angle",
+    ]
+    app.update_shape_vf(1, 0.25)
+    app.update_shape_param_type(0, 0, "Constant")
+    app.update_shape_param_field(0, 0, "value", 1.25)
+    app.update_shape_param_type(1, 0, "norm")
+    app.update_shape_param_field(1, 0, "loc", 2.0)
+    app.update_shape_param_field(1, 0, "scale", 0.2)
+    assert app.state.cfg_total_vf == pytest.approx(0.6)
+    assert app.state.config_valid is True
+
+    parsed2 = yaml.safe_load(app.state.yaml_text)
+    assert parsed2["shapes"][0]["params"]["radius"] == pytest.approx(1.25)
+    assert parsed2["shapes"][1]["params"]["semi_major_length"] == "norm(2.0, 0.2)"
+
+    # Preview initial works directly from widget-generated YAML
+    app.preview_initial()
+    assert len(app.state.cell_items) == 2
+
+    # 3) Add/remove custom param & remove phase
+    app.add_shape_param(0, "extra_param")
+    assert any(p["key"] == "extra_param" for p in app.state.cfg_form["shapes"][0]["params"])
+    app.remove_shape_param(0, 1)
+    assert len(app.state.cfg_form["shapes"][0]["params"]) == 1
+    app.remove_shape_phase(1)
+    assert len(app.state.cfg_form["shapes"]) == 1
+
+    # 4) Switching to 3D preset updates cfg_is_3d, shape options, and widgets
+    app.load_preset("periodic_spheres_3d", go_to_studio=True)
+    assert app.state.cfg_is_3d is True
+    assert app.state.cfg_form["domain"]["shape"] == "cuboid"
+    assert [opt["value"] for opt in app.state.cfg_shape_options] == ["sphere"]
+
+    # 5) Editing raw YAML syncs back into cfg_form widgets
+    with app.state:
+        app.state.yaml_text = PRESETS["periodic_multiphase"].yaml_text
+    assert app.state.cfg_is_3d is False
+    assert app.state.cfg_form["metadata"]["title"] == "dual-phase-composite"
+    assert len(app.state.cfg_form["shapes"]) == 2
+
